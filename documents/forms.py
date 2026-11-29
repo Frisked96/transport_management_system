@@ -1,9 +1,23 @@
 from django import forms
 from django.forms import inlineformset_factory
+from ledger.models import CompanyAccount
 from .models import Document, DocumentFile, DocumentRenewal
 
 
 class DocumentForm(forms.ModelForm):
+    payment_date = forms.DateField(
+        required=False,
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'}),
+        label='Payment Date',
+        help_text='Defaults to Valid From date if left blank.'
+    )
+    company_account = forms.ModelChoiceField(
+        queryset=CompanyAccount.objects.all().order_by('name'),
+        required=False,
+        empty_label='-- Select Account (Optional) --',
+        label='Paid From Account'
+    )
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         tailwind_classes = "block w-full px-3 py-2 border border-slate-300 rounded-md text-sm shadow-sm focus:ring-emerald-500 focus:border-emerald-500 bg-white"
@@ -20,12 +34,24 @@ class DocumentForm(forms.ModelForm):
             self.fields['document_name'].disabled = True
             self.fields['document_name'].help_text = 'Base compliance document name cannot be changed.'
 
+        desired_order = [
+            'document_name', 'document_number', 'valid_from', 'expiry_date',
+            'payment_date', 'company_account', 'cost', 'never_expires', 'notes'
+        ]
+        self.order_fields(desired_order)
+
+    def clean(self):
+        cleaned_data = super().clean()
+        if not cleaned_data.get('payment_date') and cleaned_data.get('valid_from'):
+            cleaned_data['payment_date'] = cleaned_data['valid_from']
+        return cleaned_data
+
     class Meta:
         model = Document
         fields = ['document_name', 'document_number', 'valid_from', 'expiry_date', 'cost', 'never_expires', 'notes']
         widgets = {
-            'valid_from': forms.DateInput(attrs={'type': 'date'}),
-            'expiry_date': forms.DateInput(attrs={'type': 'date'}),
+            'valid_from': forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'}),
+            'expiry_date': forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'}),
             'cost': forms.NumberInput(attrs={'step': '0.01', 'min': '0'}),
             'notes': forms.Textarea(attrs={'rows': 3}),
         }
@@ -45,6 +71,12 @@ class DocumentRenewalForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         tailwind_classes = "block w-full px-3 py-2 border border-slate-300 rounded-md text-sm shadow-sm focus:ring-emerald-500 focus:border-emerald-500 bg-white"
         
+        self.fields['company_account'].queryset = CompanyAccount.objects.all().order_by('name')
+        self.fields['company_account'].required = False
+        self.fields['company_account'].empty_label = '-- Select Account (Optional) --'
+        self.fields['payment_date'].required = False
+        self.fields['payment_date'].help_text = 'Defaults to Validity From date if left blank.'
+
         for field_name, field in self.fields.items():
             if field_name == 'receipt_file':
                 field.widget.attrs.update({
@@ -53,18 +85,27 @@ class DocumentRenewalForm(forms.ModelForm):
             else:
                 field.widget.attrs.update({'class': tailwind_classes})
 
+    def clean(self):
+        cleaned_data = super().clean()
+        if not cleaned_data.get('payment_date') and cleaned_data.get('valid_from'):
+            cleaned_data['payment_date'] = cleaned_data['valid_from']
+        return cleaned_data
+
     class Meta:
         model = DocumentRenewal
-        fields = ['valid_from', 'valid_to', 'cost', 'document_number', 'notes', 'receipt_file']
+        fields = ['valid_from', 'valid_to', 'payment_date', 'company_account', 'cost', 'document_number', 'notes', 'receipt_file']
         widgets = {
-            'valid_from': forms.DateInput(attrs={'type': 'date'}),
-            'valid_to': forms.DateInput(attrs={'type': 'date'}),
+            'valid_from': forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'}),
+            'valid_to': forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'}),
+            'payment_date': forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'}),
             'cost': forms.NumberInput(attrs={'step': '0.01', 'min': '0'}),
             'notes': forms.Textarea(attrs={'rows': 3}),
         }
         labels = {
             'valid_from': 'Validity From',
             'valid_to': 'Validity To / Expiry Date',
+            'payment_date': 'Payment Date',
+            'company_account': 'Paid From Account',
             'cost': 'Cost of Renewal (₹)',
             'document_number': 'Document Number',
             'notes': 'Notes / Remarks',

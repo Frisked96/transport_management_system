@@ -54,6 +54,19 @@ class DocumentRenewal(models.Model):
         blank=True,
         verbose_name='Valid To / Expiry'
     )
+    payment_date = models.DateField(
+        null=True,
+        blank=True,
+        verbose_name='Payment Date'
+    )
+    company_account = models.ForeignKey(
+        'ledger.CompanyAccount',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='document_renewals',
+        verbose_name='Paid From Account'
+    )
     cost = models.DecimalField(
         max_digits=10,
         decimal_places=2,
@@ -112,16 +125,18 @@ class DocumentRenewal(models.Model):
 
     def sync_financial_record(self):
         """
-        Synchronizes this renewal expense with the vehicle's company account in the ledger.
-        - If the vehicle belongs to a CompanyAccount and cost > 0: creates or updates FinancialRecord.
-        - If cost <= 0 or vehicle has no CompanyAccount: deletes any existing FinancialRecord.
+        Synchronizes this renewal expense with the selected company account (or vehicle's ownership account) in the ledger.
+        - If an account is resolved and cost > 0: creates or updates FinancialRecord (and its FinancialVoucher).
+        - If cost <= 0 or no account is resolved: deletes any existing FinancialRecord.
         """
         from ledger.models import FinancialRecord, TransactionCategory
 
         vehicle = getattr(self.document, 'vehicle', None)
+        driver = getattr(self.document, 'driver', None)
+        account = self.company_account or (vehicle.company_account if vehicle else None)
         record = FinancialRecord.objects.filter(associated_document_renewal=self).first()
 
-        if vehicle and vehicle.company_account and self.cost and self.cost > 0:
+        if account and self.cost and self.cost > 0:
             category, _ = TransactionCategory.objects.get_or_create(
                 name='Document Renewal',
                 defaults={
@@ -129,15 +144,21 @@ class DocumentRenewal(models.Model):
                     'description': 'Vehicle document renewal expenses'
                 }
             )
-            date = self.valid_from or (self.created_at.date() if self.created_at else timezone.now().date())
-            description = f"Document renewal: {self.document.document_name} ({vehicle.registration_plate})"
+            date = self.payment_date or self.valid_from or (self.created_at.date() if self.created_at else timezone.now().date())
+            if vehicle:
+                target_label = vehicle.registration_plate
+            elif driver:
+                target_label = driver.user.get_full_name() or driver.user.username
+            else:
+                target_label = 'General'
+            description = f"Document renewal: {self.document.document_name} ({target_label})"
             if self.document_number:
                 description += f" - Doc #{self.document_number}"
 
             if record:
                 updated = False
-                if record.account != vehicle.company_account:
-                    record.account = vehicle.company_account
+                if record.account != account:
+                    record.account = account
                     updated = True
                 if record.amount != self.cost:
                     record.amount = self.cost
@@ -153,6 +174,24 @@ class DocumentRenewal(models.Model):
                     updated = True
                 if updated:
                     record.save()
+                    if record.voucher:
+                        v = record.voucher
+                        v_updated = False
+                        if v.account != account:
+                            v.account = account
+                            v_updated = True
+                        if v.date != date:
+                            v.date = date
+                            v_updated = True
+                        if v.total_payment_amount != self.cost:
+                            v.total_payment_amount = self.cost
+                            v.total_settled_amount = self.cost
+                            v_updated = True
+                        if v.description != description:
+                            v.description = description
+                            v_updated = True
+                        if v_updated:
+                            v.save()
             else:
                 from ledger.models import FinancialVoucher
                 v_num = FinancialVoucher.generate_voucher_number()
@@ -160,7 +199,7 @@ class DocumentRenewal(models.Model):
                     voucher_number=v_num,
                     date=date,
                     voucher_type=FinancialVoucher.VOUCHER_TYPE_DOCUMENT_RENEWAL,
-                    account=vehicle.company_account,
+                    account=account,
                     created_by=self.renewed_by,
                     verification_status=FinancialVoucher.STATUS_PENDING,
                     total_payment_amount=self.cost,
@@ -177,7 +216,7 @@ class DocumentRenewal(models.Model):
                     }]
                 )
                 FinancialRecord.objects.create(
-                    account=vehicle.company_account,
+                    account=account,
                     category=category,
                     record_type=FinancialRecord.RECORD_TYPE_TRANSACTION,
                     amount=self.cost,
@@ -193,6 +232,8 @@ class DocumentRenewal(models.Model):
                 record.delete()
 
     def save(self, *args, **kwargs):
+        if not self.payment_date and self.valid_from:
+            self.payment_date = self.valid_from
         super().save(*args, **kwargs)
         self.sync_financial_record()
         # Resync parent document if this is the latest renewal

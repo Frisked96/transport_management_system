@@ -340,6 +340,12 @@ class DocumentCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView
 
         return super().dispatch(request, *args, **kwargs)
 
+    def get_initial(self):
+        initial = super().get_initial()
+        if self.vehicle_pk and getattr(self.parent_obj, 'company_account', None):
+            initial['company_account'] = self.parent_obj.company_account
+        return initial
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context[self.context_name] = self.parent_obj
@@ -361,7 +367,12 @@ class DocumentCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView
             
             form.instance.added_by = self.request.user
             self.object = form.save()
-            self.object.sync_to_history(user=self.request.user)
+            self.object.sync_to_history(
+                user=self.request.user,
+                payment_date=form.cleaned_data.get('payment_date'),
+                company_account=form.cleaned_data.get('company_account'),
+                update_payment_meta=True,
+            )
             
             # Save files directly to storage (Google Drive / default storage)
             files_formset.instance = self.object
@@ -400,6 +411,17 @@ class DocumentUpdateView(LoginRequiredMixin, PermissionRequiredMixin, UpdateView
     permission_required = 'documents.change_document'
     object: Document
 
+    def get_initial(self):
+        initial = super().get_initial()
+        latest = self.object.latest_renewal
+        if latest and latest.payment_date:
+            initial['payment_date'] = latest.payment_date
+        if latest and latest.company_account:
+            initial['company_account'] = latest.company_account
+        elif self.object.vehicle and self.object.vehicle.company_account:
+            initial['company_account'] = self.object.vehicle.company_account
+        return initial
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         if self.request.POST:
@@ -424,7 +446,12 @@ class DocumentUpdateView(LoginRequiredMixin, PermissionRequiredMixin, UpdateView
                 form.instance.document_name = self.object.document_name
 
             self.object = form.save()
-            self.object.sync_to_history(user=self.request.user)
+            self.object.sync_to_history(
+                user=self.request.user,
+                payment_date=form.cleaned_data.get('payment_date'),
+                company_account=form.cleaned_data.get('company_account'),
+                update_payment_meta=True,
+            )
             
             # Save files directly to storage (Google Drive / default storage)
             files_formset.instance = self.object

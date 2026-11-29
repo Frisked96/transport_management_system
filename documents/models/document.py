@@ -222,7 +222,7 @@ class Document(models.Model):
         """Returns the most recent renewal/validity record for this document"""
         return self.renewals.order_by('-valid_to', '-created_at').first()
 
-    def sync_to_history(self, user=None):
+    def sync_to_history(self, user=None, payment_date=None, company_account=None, update_payment_meta=False):
         """
         Ensures the current validity and cost on this Document are recorded in DocumentRenewal history,
         and associates any unassigned uploaded files with the latest renewal history record.
@@ -230,11 +230,17 @@ class Document(models.Model):
         if not (self.valid_from or self.expiry_date or self.cost > 0 or self.document_number or self.files.exists()):
             return
         from .document_renewal import DocumentRenewal
+        resolved_payment_date = payment_date or self.valid_from
         latest = self.renewals.order_by('-valid_to', '-created_at').first()
         if latest and (latest.valid_to == self.expiry_date and latest.valid_from == self.valid_from):
             latest.cost = self.cost or 0
             latest.document_number = self.document_number
             latest.notes = self.notes
+            if update_payment_meta:
+                latest.payment_date = resolved_payment_date
+                latest.company_account = company_account
+            elif resolved_payment_date and not latest.payment_date:
+                latest.payment_date = resolved_payment_date
             if user and not latest.renewed_by:
                 latest.renewed_by = user
             latest.save()
@@ -245,6 +251,8 @@ class Document(models.Model):
                 document=self,
                 valid_from=self.valid_from,
                 valid_to=self.expiry_date,
+                payment_date=resolved_payment_date,
+                company_account=company_account,
                 cost=self.cost or 0,
                 document_number=self.document_number,
                 notes=self.notes,

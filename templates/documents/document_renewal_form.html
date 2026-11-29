@@ -46,6 +46,28 @@
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
+                <label for="{{ form.payment_date.id_for_label }}" class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                    {{ form.payment_date.label }}
+                </label>
+                {{ form.payment_date }}
+                {% if form.payment_date.errors %}
+                    <p class="mt-1 text-xs text-rose-600">{{ form.payment_date.errors.0 }}</p>
+                {% endif %}
+                <p class="mt-1 text-[11px] text-slate-400">Defaults to Validity From date if left blank.</p>
+            </div>
+            <div>
+                <label for="{{ form.company_account.id_for_label }}" class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                    {{ form.company_account.label }}
+                </label>
+                {{ form.company_account }}
+                {% if form.company_account.errors %}
+                    <p class="mt-1 text-xs text-rose-600">{{ form.company_account.errors.0 }}</p>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
                 <label for="{{ form.cost.id_for_label }}" class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                     {{ form.cost.label }}
                 </label>

@@ -153,10 +153,14 @@ class Vehicle(models.Model):
         super().save(*args, **kwargs)
 
         if old_company_account_id is not None and old_company_account_id != self.company_account_id:
+            from django.db.models import Q
             from ledger.models import FinancialRecord, CompanyAccount
             from ledger.services import BalanceService
             records = FinancialRecord.objects.filter(
                 associated_document_renewal__document__vehicle=self
+            ).filter(
+                Q(associated_document_renewal__company_account__isnull=True) |
+                Q(associated_document_renewal__company_account_id=old_company_account_id)
             )
             if self.company_account:
                 records.update(account=self.company_account)

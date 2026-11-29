@@ -117,6 +117,9 @@
                             {{ item.valid_from|date:"d M Y"|default:"-" }} &rarr; {{ item.valid_to|date:"d M Y"|default:"-" }}
                         </span>
                         <span class="text-[11px] text-slate-500 block mt-0.5">Doc #: {{ item.document_number|default:"-" }}</span>
+                        <span class="text-[11px] text-slate-500 block">
+                            Paid: {{ item.payment_date|date:"d M Y"|default:"-" }}{% if item.company_account %} &bull; {{ item.company_account.name }}{% endif %}
+                        </span>
                     </div>
                     <span class="text-sm font-black text-emerald-700">₹{{ item.cost|indian_comma }}</span>
                 </div>
@@ -152,6 +155,7 @@
                     <tr class="bg-slate-50/50 border-b border-slate-100 text-[10px] font-black text-slate-400 uppercase tracking-wider">
                         <th class="px-6 py-3">Validity Period (From - To)</th>
                         <th class="px-6 py-3">Doc Number</th>
+                        <th class="px-6 py-3">Payment Date & Account</th>
                         <th class="px-6 py-3 text-right">Renewal Cost</th>
                         <th class="px-6 py-3">Logged Date & User</th>
                         <th class="px-6 py-3">Receipt / Scanned Files</th>
@@ -169,6 +173,12 @@
                         </td>
                         <td class="px-6 py-3.5 text-slate-600 font-medium">
                             {{ item.document_number|default:"-" }}
+                        </td>
+                        <td class="px-6 py-3.5 text-xs text-slate-600 whitespace-nowrap">
+                            {{ item.payment_date|date:"d M Y"|default:"-" }}
+                            {% if item.company_account %}
+                            <span class="block text-[10px] text-slate-400">{{ item.company_account.name }}</span>
+                            {% endif %}
                         </td>
                         <td class="px-6 py-3.5 text-right font-black text-slate-900 whitespace-nowrap">
                             ₹{{ item.cost|indian_comma }}

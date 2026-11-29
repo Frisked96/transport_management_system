@@ -431,3 +431,138 @@ class BaseComplianceDocumentTests(TestCase):
         if renewal.receipt_file:
             renewal.receipt_file.close()
             renewal.receipt_file.delete(save=False)
+
+    def test_document_create_payment_date_and_account_defaults(self):
+        """Verify DocumentCreateView defaults account to ownership account and payment_date to valid_from."""
+        from datetime import date
+        from ledger.models import CompanyAccount, FinancialRecord
+
+        owner_acc = CompanyAccount.objects.create(name='Owner Bank', opening_balance=Decimal('100000.00'))
+        alt_acc = CompanyAccount.objects.create(name='Cash Wallet', opening_balance=Decimal('50000.00'))
+        self.vehicle.company_account = owner_acc
+        self.vehicle.save()
+
+        create_url = reverse('document-create-vehicle', kwargs={'vehicle_pk': self.vehicle.pk})
+
+        # GET should pre-select vehicle's ownership account
+        get_resp = self.client.get(create_url)
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertEqual(get_resp.context['form'].initial.get('company_account'), owner_acc)
+
+        # POST without payment_date -> defaults to valid_from
+        resp1 = self.client.post(create_url, {
+            'document_name': 'Green Tax',
+            'document_number': 'GT-001',
+            'valid_from': '2026-12-01',
+            'expiry_date': '2027-11-30',
+            'payment_date': '',
+            'company_account': owner_acc.pk,
+            'cost': '2500.00',
+            'files-TOTAL_FORMS': '0',
+            'files-INITIAL_FORMS': '0',
+            'files-MIN_NUM_FORMS': '0',
+            'files-MAX_NUM_FORMS': '1000',
+        })
+        self.assertEqual(resp1.status_code, 302)
+        doc1 = Document.objects.get(vehicle=self.vehicle, document_name='Green Tax')
+        r1 = doc1.latest_renewal
+        self.assertEqual(r1.payment_date, date(2026, 12, 1))
+        self.assertEqual(r1.company_account, owner_acc)
+        fin1 = FinancialRecord.objects.get(associated_document_renewal=r1)
+        self.assertEqual(fin1.date, date(2026, 12, 1))
+        self.assertEqual(fin1.account, owner_acc)
+
+        # POST with explicit payment_date and alternate account
+        resp2 = self.client.post(create_url, {
+            'document_name': 'National Permit',
+            'document_number': 'NP-002',
+            'valid_from': '2026-12-01',
+            'expiry_date': '2027-11-30',
+            'payment_date': '2026-11-28',
+            'company_account': alt_acc.pk,
+            'cost': '4000.00',
+            'files-TOTAL_FORMS': '0',
+            'files-INITIAL_FORMS': '0',
+            'files-MIN_NUM_FORMS': '0',
+            'files-MAX_NUM_FORMS': '1000',
+        })
+        self.assertEqual(resp2.status_code, 302)
+        doc2 = Document.objects.get(vehicle=self.vehicle, document_name='National Permit')
+        r2 = doc2.latest_renewal
+        self.assertEqual(r2.payment_date, date(2026, 11, 28))
+        self.assertEqual(r2.company_account, alt_acc)
+        fin2 = FinancialRecord.objects.get(associated_document_renewal=r2)
+        self.assertEqual(fin2.date, date(2026, 11, 28))
+        self.assertEqual(fin2.account, alt_acc)
+        alt_acc.refresh_from_db()
+        self.assertEqual(alt_acc.current_balance_cached, Decimal('46000.00'))
+
+    def test_document_renew_auto_period_and_account_selection(self):
+        """Verify renewal pre-fills next calendar period (1 Dec 26-30 Nov 27 -> 1 Dec 27-30 Nov 28) and ownership account."""
+        from datetime import date
+        from ledger.models import CompanyAccount, FinancialRecord
+
+        owner_acc = CompanyAccount.objects.create(name='Owner Bank', opening_balance=Decimal('100000.00'))
+        alt_acc = CompanyAccount.objects.create(name='Alt Bank', opening_balance=Decimal('50000.00'))
+        self.vehicle.company_account = owner_acc
+        self.vehicle.save()
+
+        doc = self.vehicle.documents.get(document_name='Insurance')
+        doc.valid_from = date(2026, 12, 1)
+        doc.expiry_date = date(2027, 11, 30)
+        doc.cost = Decimal('12000.00')
+        doc.save()
+
+        renew_url = reverse('document-renew', kwargs={'pk': doc.pk})
+        get_resp = self.client.get(renew_url)
+        self.assertEqual(get_resp.status_code, 200)
+        initial = get_resp.context['form'].initial
+        self.assertEqual(initial['valid_from'], date(2027, 12, 1))
+        self.assertEqual(initial['valid_to'], date(2028, 11, 30))
+        self.assertEqual(initial['company_account'], owner_acc)
+
+        # POST with explicit payment_date and alternate account
+        post_resp = self.client.post(renew_url, {
+            'valid_from': '2027-12-01',
+            'valid_to': '2028-11-30',
+            'payment_date': '2027-11-29',
+            'company_account': alt_acc.pk,
+            'cost': '13500.00',
+            'document_number': 'INS-2028',
+        })
+        self.assertRedirects(post_resp, reverse('document-history', kwargs={'pk': doc.pk}))
+
+        renewal = doc.renewals.order_by('-created_at').first()
+        self.assertEqual(renewal.payment_date, date(2027, 11, 29))
+        self.assertEqual(renewal.company_account, alt_acc)
+        fin_rec = FinancialRecord.objects.get(associated_document_renewal=renewal)
+        self.assertEqual(fin_rec.account, alt_acc)
+        self.assertEqual(fin_rec.date, date(2027, 11, 29))
+
+        alt_acc.refresh_from_db()
+        owner_acc.refresh_from_db()
+        self.assertEqual(alt_acc.current_balance_cached, Decimal('36500.00'))
+        self.assertEqual(owner_acc.current_balance_cached, Decimal('100000.00'))
+
+        # Edit renewal to switch back to owner_acc -> balances must update on both accounts
+        edit_url = reverse('document-renewal-update', kwargs={'pk': renewal.pk})
+        edit_resp = self.client.post(edit_url, {
+            'valid_from': '2027-12-01',
+            'valid_to': '2028-11-30',
+            'payment_date': '',
+            'company_account': owner_acc.pk,
+            'cost': '13500.00',
+            'document_number': 'INS-2028',
+        })
+        self.assertRedirects(edit_resp, reverse('document-history', kwargs={'pk': doc.pk}))
+
+        renewal.refresh_from_db()
+        self.assertEqual(renewal.payment_date, date(2027, 12, 1))
+        fin_rec.refresh_from_db()
+        self.assertEqual(fin_rec.account, owner_acc)
+        self.assertEqual(fin_rec.date, date(2027, 12, 1))
+
+        alt_acc.refresh_from_db()
+        owner_acc.refresh_from_db()
+        self.assertEqual(alt_acc.current_balance_cached, Decimal('50000.00'))
+        self.assertEqual(owner_acc.current_balance_cached, Decimal('86500.00'))
