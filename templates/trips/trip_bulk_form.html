@@ -397,10 +397,12 @@
 {% endblock %}
 
 {% block extra_js %}
+{{ route_rates|json_script:"route-rates-data" }}
+{{ route_gst_types|json_script:"route-gst-types-data" }}
 <script>
 $(document).ready(function() {
-    let routeRates = {{ route_rates|safe }};
-    let routeGstTypes = {{ route_gst_types|default:'{}'|safe }};
+    let routeRates = JSON.parse(document.getElementById('route-rates-data').textContent) || {};
+    let routeGstTypes = JSON.parse(document.getElementById('route-gst-types-data').textContent) || {};
     const DRAFT_KEY = 'bulk_trips_draft';
 
     function loadCachedMetadata() {
