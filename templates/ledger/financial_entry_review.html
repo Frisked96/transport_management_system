@@ -289,7 +289,7 @@
                     <p class="text-[11px] text-rose-600">Archived from active ledgers. Permanent entry numbers are preserved. Click Restore below to return this entry to active status.</p>
                 </div>
                 {% if can_verify %}
-                <button type="button" onclick="openRestoreModal({{ voucher.pk }}, '{{ voucher.voucher_number }}')" class="px-3.5 py-2 bg-emerald-600 text-white rounded-lg font-bold hover:bg-emerald-700 transition-colors shadow-sm inline-flex items-center gap-1.5 self-start sm:self-auto flex-shrink-0">
+                <button type="button" data-voucher-id="{{ voucher.pk }}" data-voucher-number="{{ voucher.voucher_number }}" onclick="openRestoreModal(this.dataset.voucherId, this.dataset.voucherNumber)" class="px-3.5 py-2 bg-emerald-600 text-white rounded-lg font-bold hover:bg-emerald-700 transition-colors shadow-sm inline-flex items-center gap-1.5 self-start sm:self-auto flex-shrink-0">
                     <i class="fa-solid fa-rotate-left"></i>
                     <span>Restore Entry</span>
                 </button>
@@ -742,7 +742,9 @@
             <div class="flex items-center space-x-2 w-full sm:w-auto justify-end">
                 {% if voucher.verification_status == 'deleted' %}
                 <button type="button" 
-                        onclick="openRestoreModal({{ voucher.pk }}, '{{ voucher.voucher_number }}')" 
+                        data-voucher-id="{{ voucher.pk }}"
+                        data-voucher-number="{{ voucher.voucher_number }}"
+                        onclick="openRestoreModal(this.dataset.voucherId, this.dataset.voucherNumber)" 
                         class="px-3 py-1.5 bg-emerald-600 text-white rounded-lg font-bold hover:bg-emerald-700 transition-colors shadow-sm inline-flex items-center gap-1.5">
                     <i class="fa-solid fa-rotate-left"></i>
                     <span>Restore Entry</span>
@@ -750,7 +752,8 @@
                 {% else %}
                     {% if voucher.verification_status != 'verified' %}
                     <button type="button" 
-                            onclick="verifySingleVoucher({{ voucher.pk }})" 
+                            data-voucher-id="{{ voucher.pk }}"
+                            onclick="verifySingleVoucher(this.dataset.voucherId)" 
                             id="btn-verify-{{ voucher.pk }}"
                             class="px-3 py-1.5 bg-emerald-600 text-white rounded-lg font-bold hover:bg-emerald-700 transition-colors shadow-sm inline-flex items-center gap-1.5">
                         <i class="fa-solid fa-check"></i>
@@ -759,7 +762,9 @@
                     {% endif %}
 
                     <button type="button" 
-                            onclick="openFlagModal({{ voucher.pk }}, '{{ voucher.voucher_number }}')" 
+                            data-voucher-id="{{ voucher.pk }}"
+                            data-voucher-number="{{ voucher.voucher_number }}"
+                            onclick="openFlagModal(this.dataset.voucherId, this.dataset.voucherNumber)" 
                             class="px-2.5 py-1.5 bg-slate-200 text-slate-700 rounded-lg font-semibold hover:bg-slate-300 transition-colors inline-flex items-center gap-1.5"
                             title="Flag a discrepancy or enter reviewer remarks">
                         <i class="fa-solid fa-flag text-rose-500"></i>
