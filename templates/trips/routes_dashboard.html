@@ -564,15 +564,15 @@
             return;
         }
 
-        const topRouteLabels = {{ chart_route_labels_json|safe }};
-        const topRouteRevenues = {{ chart_route_revenues_json|safe }};
-        const topRouteWeights = {{ chart_route_weights_json|safe }};
+        const topRouteLabels = JSON.parse('{{ chart_route_labels_json|default:"[]"|escapejs }}');
+        const topRouteRevenues = JSON.parse('{{ chart_route_revenues_json|default:"[]"|escapejs }}');
+        const topRouteWeights = JSON.parse('{{ chart_route_weights_json|default:"[]"|escapejs }}');
 
-        const monthlyLabels = {{ chart_monthly_labels_json|safe }};
-        const monthlyWeights = {{ chart_monthly_weights_json|safe }};
-        const monthlyRevenues = {{ chart_monthly_revenues_json|safe }};
+        const monthlyLabels = JSON.parse('{{ chart_monthly_labels_json|default:"[]"|escapejs }}');
+        const monthlyWeights = JSON.parse('{{ chart_monthly_weights_json|default:"[]"|escapejs }}');
+        const monthlyRevenues = JSON.parse('{{ chart_monthly_revenues_json|default:"[]"|escapejs }}');
 
-        const typeCounts = {{ type_counts_json|safe }};
+        const typeCounts = JSON.parse('{{ type_counts_json|default:"{}"|escapejs }}');
 
         // 1. Top Routes Revenue & Volume Comparison Bar Chart
         const ctxTop = document.getElementById('topRoutesChart');

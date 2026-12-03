@@ -208,8 +208,12 @@
 {% endblock %}
 
 {% block extra_js %}
+<div id="trip-form-config" data-is-billed="{% if object and object.is_billed %}true{% else %}false{% endif %}" class="hidden"></div>
+{{ route_rates|json_script:"route-rates-data" }}
+{{ route_gst_types|json_script:"route-gst-types-data" }}
 <script>
 $(document).ready(function() {
+    const isBilledTrip = document.getElementById('trip-form-config')?.dataset.isBilled === 'true';
     // Initialize Select2 with dropdown attached to body for correct viewport positioning
     $('#id_vehicle, #id_driver, #id_party, #id_route').each(function() {
         $(this).select2({
@@ -281,9 +285,7 @@ $(document).ready(function() {
 
     // GST Toggle button click handler
     $('.gst-toggle-btn').on('click', function() {
-        {% if object and object.is_billed %}
-        return; // Locked on billed trips
-        {% endif %}
+        if (isBilledTrip) return; // Locked on billed trips
         const gstVal = $(this).data('gst');
         $gstInput.val(gstVal);
         $('.gst-toggle-btn').removeClass('bg-slate-900 text-white border-slate-900 shadow-sm is-active').addClass('bg-white text-slate-700 border-slate-300 hover:bg-slate-50');
@@ -294,8 +296,8 @@ $(document).ready(function() {
     updateRevenue();
 
     // Route default rate and GST logic
-    let routeRates = {{ route_rates|safe }};
-    let routeGstTypes = {{ route_gst_types|default:'{}'|safe }};
+    let routeRates = JSON.parse(document.getElementById('route-rates-data').textContent) || {};
+    let routeGstTypes = JSON.parse(document.getElementById('route-gst-types-data').textContent) || {};
     const $routeSelect = $('#id_route');
     
     // Refresh if data syncs in background
@@ -319,10 +321,10 @@ $(document).ready(function() {
                 }
             }
             // Auto-select route default GST unless billed
-            {% if not object or not object.is_billed %}
-            const defaultGst = routeGstTypes[routeId] || 'GST';
-            $(`.gst-toggle-btn[data-gst="${defaultGst}"]`).trigger('click');
-            {% endif %}
+            if (!isBilledTrip) {
+                const defaultGst = routeGstTypes[routeId] || 'GST';
+                $(`.gst-toggle-btn[data-gst="${defaultGst}"]`).trigger('click');
+            }
             updateRevenue();
         }
     });
