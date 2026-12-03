@@ -5,7 +5,7 @@ import os
 from decimal import Decimal
 from django.db import models
 from django.utils import timezone
-from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from transport_mgmt.utils import get_local_time_str
 from django.contrib.auth.models import User
 from trips.models import Trip
@@ -67,7 +67,10 @@ class ActiveFinancialRecordQuerySet(models.QuerySet):
 
 class ActiveFinancialRecordManager(models.Manager):
     def get_queryset(self):
-        return ActiveFinancialRecordQuerySet(self.model, using=self._db).filter(is_deleted=False)
+        return ActiveFinancialRecordQuerySet(self.model, using=self._db).filter(
+            is_deleted=False,
+            superseded_by_bill__isnull=True
+        )
 
 
 class DeletedFinancialRecordManager(models.Manager):
@@ -284,6 +287,14 @@ class FinancialRecord(models.Model):
         default='',
         verbose_name='Deletion Reason'
     )
+    superseded_by_bill = models.ForeignKey(
+        'Bill',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='superseded_trip_accruals',
+        verbose_name='Superseded By Bill'
+    )
 
     objects = ActiveFinancialRecordManager()
     all_objects = models.Manager()
@@ -298,6 +309,12 @@ class FinancialRecord(models.Model):
         """Restores soft-deleted record without resequencing."""
         from ledger.services import VoucherService
         return VoucherService.restore_record(self, user=user, reason=reason)
+
+    def clean(self):
+        super().clean()
+        if self.pk and self.record_type == self.RECORD_TYPE_INVOICE:
+            if self.bill_allocations.exists() or self.allocations.exists():
+                raise ValidationError("Invoice accrual records cannot have payment allocations.")
 
     def save(self, *args, **kwargs):
         if not self.entry_number:
@@ -407,6 +424,19 @@ class FinancialRecord(models.Model):
             if self.associated_bill:
                 return self.associated_bill
         except ObjectDoesNotExist:
+            pass
+
+        # Check explicit BillAllocations
+        try:
+            if hasattr(self, '_prefetched_objects_cache') and 'bill_allocations' in self._prefetched_objects_cache:
+                b_allocs = list(self.bill_allocations.all())
+                first_b_alloc = b_allocs[0] if b_allocs else None
+            else:
+                first_b_alloc = self.bill_allocations.select_related('bill').first()
+
+            if first_b_alloc and first_b_alloc.bill:
+                return first_b_alloc.bill
+        except (ObjectDoesNotExist, IndexError):
             pass
 
         # Check direct associated trip first

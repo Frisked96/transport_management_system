@@ -322,11 +322,10 @@
                 </div>
             </div>
             <div class="p-4">
-                {% if trip.payment_allocations.all or trip.financial_records.all or trip.associated_bill.financial_records.all %}
+                {% if trip.payment_allocations.all or direct_trip_records or trip.associated_bill.financial_records.all %}
                     <div class="space-y-2 max-h-[350px] overflow-y-auto pr-2">
-                        {# 1. Direct Payments to Trip #}
-                        {% for record in trip.financial_records.all %}
-                            {% if not record.record_type == 'Invoice' %}
+                        {# 1. Direct Payments to Trip (excluding records already listed via TripAllocation) #}
+                        {% for record in direct_trip_records %}
                             <a href="{% url 'financialrecord-detail' record.pk %}" class="flex items-center justify-between p-3 bg-slate-50 rounded-lg border border-slate-100 hover:border-emerald-500 hover:bg-emerald-50 transition-all group">
                                 <div class="overflow-hidden">
                                     <div class="flex items-center gap-2">
@@ -341,7 +340,6 @@
                                 </div>
                                 <span class="text-sm font-black text-emerald-600 shrink-0">+₹{{ record.amount|indian_comma }}</span>
                             </a>
-                            {% endif %}
                         {% endfor %}
 
                         {# 2. Allocations to Trip #}

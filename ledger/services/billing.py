@@ -6,6 +6,7 @@ from collections import defaultdict
 from django.db import transaction, models
 from django.db.models import Sum, Q
 from django.utils import timezone
+from transport_mgmt.utils import get_local_iso_timestamp
 
 from .trip_financial import TripFinancialService
 
@@ -238,11 +239,45 @@ class BillingService:
             if bill.bill_type != Bill.TYPE_TRIP:
                 return
 
-            # 2. Clean up individual trip accruals (both customer and vendor)
-            FinancialRecord.objects.filter(
-                associated_trip__in=bill.trips.all(),
-                record_type=FinancialRecord.RECORD_TYPE_INVOICE
-            ).delete()
+            # 2. Hand off individual trip accruals (both customer and vendor) to this Bill
+            # without soft-deleting their trip_accrual vouchers.
+            trip_accruals = list(
+                FinancialRecord.all_objects.filter(
+                    associated_trip__in=bill.trips.all(),
+                    record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                    is_deleted=False,
+                ).select_related('voucher')
+            )
+            newly_handed_off_ids = [r.pk for r in trip_accruals if r.superseded_by_bill_id != bill.pk]
+            if newly_handed_off_ids:
+                FinancialRecord.all_objects.filter(pk__in=newly_handed_off_ids).update(
+                    superseded_by_bill=bill
+                )
+
+            source_trip_vouchers = {r.voucher for r in trip_accruals if r.voucher_id}
+            voucher.source_vouchers.set(source_trip_vouchers)
+            if source_trip_vouchers:
+                bill_ref = bill.bill_number or f"Draft-{bill.pk}"
+                actor = bill.created_by.username if bill.created_by else 'System'
+                for tv in source_trip_vouchers:
+                    already_logged = any(
+                        ev.get('action') == 'handed_off_to_bill'
+                        and ev.get('bill_id') == bill.pk
+                        and ev.get('bill_voucher') == voucher.voucher_number
+                        for ev in (tv.audit_log or [])
+                    )
+                    if not already_logged:
+                        tv.audit_log = list(tv.audit_log or []) + [{
+                            'timestamp': get_local_iso_timestamp(),
+                            'action': 'handed_off_to_bill',
+                            'user': actor,
+                            'bill_id': bill.pk,
+                            'bill_number': bill_ref,
+                            'bill_voucher': voucher.voucher_number,
+                            'summary': f"Trips billed under Invoice {bill_ref} (Voucher {voucher.voucher_number})"
+                        }]
+                        tv.save(update_fields=['audit_log'])
+                    tv.update_totals()
 
             # Clean up any legacy direct-linked vendor records on customer bill
             FinancialRecord.objects.filter(
@@ -344,6 +379,7 @@ class BillingService:
                         'category': lorry_hire_cat,
                         'amount': creditor_bill.rounded_total,
                         'description': f"Lorry Hire Inv #{inv_disp} (Against Bill {cust_ref})",
+                        'voucher': voucher,
                     }
                 )
 

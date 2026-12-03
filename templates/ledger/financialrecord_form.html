@@ -2072,11 +2072,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         });
                     });
                     paymentDistInput.value = JSON.stringify(dist);
-                    if (tripIds.length === 1) {
-                        setSelectValueWithOption(associatedTripInput, tripIds[0], `Trip #${tripIds[0]}`);
-                    } else {
-                        associatedTripInput.value = '';
-                    }
+                    associatedTripInput.value = '';
                 } else if (initialTripsLoaded) {
                     associatedTripInput.value = '';
                     paymentDistInput.value = '';
@@ -2106,11 +2102,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         });
                     });
                     billDistInput.value = JSON.stringify(bDist);
-                    if (billIds.length === 1) {
-                        setSelectValueWithOption(associatedBillInput, billIds[0], `Bill #${billIds[0]}`);
-                    } else {
-                        associatedBillInput.value = '';
-                    }
+                    associatedBillInput.value = '';
                 } else if (initialBillsLoaded) {
                     associatedBillInput.value = '';
                     billDistInput.value = '';
@@ -2138,11 +2130,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     });
                 });
                 billDistInput.value = JSON.stringify(bDist);
-                if (billIds.length === 1) {
-                    setSelectValueWithOption(associatedBillInput, billIds[0], `Bill #${billIds[0]}`);
-                } else {
-                    associatedBillInput.value = '';
-                }
+                associatedBillInput.value = '';
             } else {
                 payment = parseFloat(vendorDirectAmountInput.value) || 0;
                 tds = parseFloat(vendorDirectTdsInput.value) || 0;

@@ -312,8 +312,22 @@ class BillDetailView(LoginRequiredMixin, PermissionRequiredMixin, BaseLedgerPerm
         related_payments = []
         seen_records = set()
 
-        # 1. Direct Ledger Entries (where associated_bill = bill)
-        direct_records = [r for r in all_bill_records if r.record_type != 'Invoice']
+        # 1. Bill Allocations (authoritative allocated amount per record for this bill)
+        alloc_fr_ids = set()
+        for alloc in bill.payment_allocations.select_related('financial_record', 'financial_record__category').all():
+            related_payments.append({
+                'financial_record': alloc.financial_record,
+                'amount': alloc.amount,
+                'type': 'Allocated'
+            })
+            seen_records.add(alloc.financial_record_id)
+            alloc_fr_ids.add(alloc.financial_record_id)
+
+        # 2. Direct Ledger Entries (where associated_bill = bill, excluding records already allocated via BillAllocation)
+        direct_records = [
+            r for r in all_bill_records
+            if r.record_type != 'Invoice' and r.pk not in alloc_fr_ids
+        ]
         for rec in direct_records:
             related_payments.append({
                 'financial_record': rec,
@@ -322,44 +336,31 @@ class BillDetailView(LoginRequiredMixin, PermissionRequiredMixin, BaseLedgerPerm
             })
             seen_records.add(rec.pk)
 
-        # 2. Bill Allocations
-        for alloc in bill.payment_allocations.select_related('financial_record', 'financial_record__category').all():
-            if alloc.financial_record_id not in seen_records:
-                related_payments.append({
-                    'financial_record': alloc.financial_record,
-                    'amount': alloc.amount,
-                    'type': 'Allocated'
-                })
-                seen_records.add(alloc.financial_record_id)
-            else:
-                # Update amount if already added via direct (though this shouldn't happen with clean data)
-                for p in related_payments:
-                    if p['financial_record'].pk == alloc.financial_record_id:
-                        p['amount'] += alloc.amount
-                        p['type'] = 'Direct + Allocated'
-
         # 3. Trip-based Payments (for trip-based bills)
         if bill.bill_type != 'Standard':
             trip_ids = [bt.trip_id for bt in bill_trips if bt.trip_id]
             if trip_ids:
-                # Trip Allocations
+                # Trip Allocations (excluding records already accounted for directly or via BillAllocation)
                 trip_allocations = TripAllocation.objects.filter(
                     trip_id__in=trip_ids
+                ).exclude(
+                    financial_record_id__in=seen_records
                 ).select_related('financial_record', 'financial_record__category', 'trip', 'trip__vehicle')
-                
+
+                trip_alloc_seen = {}
                 for ta in trip_allocations:
-                    if ta.financial_record_id not in seen_records:
+                    if ta.financial_record_id not in trip_alloc_seen:
                         vehicle_plate = ta.trip.vehicle.registration_plate if (ta.trip and ta.trip.vehicle) else (ta.trip.trip_number if ta.trip else '')
-                        related_payments.append({
+                        entry = {
                             'financial_record': ta.financial_record,
                             'amount': ta.amount,
                             'type': f"Trip {vehicle_plate or (ta.trip.pk if ta.trip else '')}".strip()
-                        })
+                        }
+                        related_payments.append(entry)
+                        trip_alloc_seen[ta.financial_record_id] = entry
                         seen_records.add(ta.financial_record_id)
                     else:
-                        for p in related_payments:
-                            if p['financial_record'].pk == ta.financial_record_id:
-                                p['amount'] += ta.amount
+                        trip_alloc_seen[ta.financial_record_id]['amount'] += ta.amount
 
                 # Direct Trip Records
                 direct_trip_records = FinancialRecord.objects.filter(
@@ -367,18 +368,18 @@ class BillDetailView(LoginRequiredMixin, PermissionRequiredMixin, BaseLedgerPerm
                 ).exclude(
                     Q(record_type='Invoice') |
                     Q(associated_bill=bill) |
-                    Q(bill_allocations__bill=bill)
+                    Q(bill_allocations__bill=bill) |
+                    Q(pk__in=seen_records)
                 ).select_related('category', 'associated_trip', 'associated_trip__vehicle')
                 
                 for tr in direct_trip_records:
-                    if tr.pk not in seen_records:
-                        vehicle_plate = tr.associated_trip.vehicle.registration_plate if (tr.associated_trip and tr.associated_trip.vehicle) else (tr.associated_trip.trip_number if tr.associated_trip else '')
-                        related_payments.append({
-                            'financial_record': tr,
-                            'amount': tr.amount,
-                            'type': f"Trip {vehicle_plate or (tr.associated_trip.pk if tr.associated_trip else '')}".strip()
-                        })
-                        seen_records.add(tr.pk)
+                    vehicle_plate = tr.associated_trip.vehicle.registration_plate if (tr.associated_trip and tr.associated_trip.vehicle) else (tr.associated_trip.trip_number if tr.associated_trip else '')
+                    related_payments.append({
+                        'financial_record': tr,
+                        'amount': tr.amount,
+                        'type': f"Trip {vehicle_plate or (tr.associated_trip.pk if tr.associated_trip else '')}".strip()
+                    })
+                    seen_records.add(tr.pk)
 
         # Sort payments by date
         related_payments.sort(key=lambda x: (x['financial_record'].date, x['financial_record'].created_at), reverse=True)

@@ -6,7 +6,7 @@ import uuid
 from django.db import transaction
 from django.db.models import Sum, Q
 from django.utils import timezone
-from transport_mgmt.utils import get_local_date
+from transport_mgmt.utils import get_local_date, get_local_iso_timestamp
 
 
 class TripFinancialService:
@@ -20,14 +20,39 @@ class TripFinancialService:
         Manage accrual-based revenue for this trip.
         Also manages vendor hire accruals for attached vehicles.
         """
-        from ledger.models import FinancialRecord, FinancialVoucher, TransactionCategory, CompanyAccount
+        from ledger.models import FinancialRecord, FinancialVoucher, TransactionCategory
         from ledger.services import VoucherService
 
         if trip.is_billed:
-            FinancialRecord.objects.filter(
-                associated_trip=trip,
-                record_type=FinancialRecord.RECORD_TYPE_INVOICE
-            ).delete()
+            bill = trip.associated_bill
+            accruals = list(
+                FinancialRecord.all_objects.filter(
+                    associated_trip=trip,
+                    record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                    is_deleted=False,
+                ).select_related('voucher')
+            )
+            newly_handed_off_ids = [
+                r.pk for r in accruals if r.superseded_by_bill_id != (bill.pk if bill else None)
+            ]
+            if newly_handed_off_ids and bill:
+                FinancialRecord.all_objects.filter(pk__in=newly_handed_off_ids).update(
+                    superseded_by_bill=bill
+                )
+
+            bill_voucher = None
+            if bill:
+                bill_rec = FinancialRecord.all_objects.filter(
+                    associated_bill=bill,
+                    record_type=FinancialRecord.RECORD_TYPE_INVOICE
+                ).select_related('voucher').first()
+                bill_voucher = bill_rec.voucher if bill_rec else None
+
+            touched_vouchers = {r.voucher for r in accruals if r.voucher_id}
+            if bill_voucher and touched_vouchers:
+                bill_voucher.source_vouchers.add(*touched_vouchers)
+            for tv in touched_vouchers:
+                tv.update_totals()
             return
 
         if not trip.revenue or not trip.party:
@@ -42,17 +67,53 @@ class TripFinancialService:
             type=TransactionCategory.TYPE_INCOME
         )
 
-        account = CompanyAccount.objects.first()
-        if not account:
-             return
+        # Only assign an account if the vehicle itself is linked to a firm;
+        # otherwise keep None until a Bill selects the issuing firm.
+        account = (
+            trip.vehicle.company_account
+            if (trip.vehicle and trip.vehicle.company_account_id)
+            else None
+        )
 
         trip_date = trip.date or get_local_date()
         user = trip.created_by or getattr(trip, '_current_user', None)
 
         batch_voucher = getattr(trip, '_batch_voucher', None)
-        existing_rec = FinancialRecord.all_objects.filter(associated_trip=trip, record_type=FinancialRecord.RECORD_TYPE_INVOICE).first()
+        existing_rec = FinancialRecord.all_objects.filter(
+            associated_trip=trip,
+            record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+            is_deleted=False,
+        ).select_related('voucher').first()
+        if not existing_rec:
+            existing_rec = FinancialRecord.all_objects.filter(
+                associated_trip=trip,
+                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+            ).select_related('voucher').first()
+
+        # If restoring a handed-off or legacy soft-deleted accrual, reactivate all trip accruals on this trip
+        reactivate_qs = FinancialRecord.all_objects.filter(
+            associated_trip=trip,
+            record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+        ).filter(
+            Q(superseded_by_bill__isnull=False) | Q(is_deleted=True)
+        )
+        if reactivate_qs.exists():
+            reactivate_qs.update(
+                superseded_by_bill=None,
+                is_deleted=False,
+                deleted_at=None,
+                deleted_by=None,
+                deletion_reason='',
+            )
+
         if existing_rec and existing_rec.voucher:
             voucher = existing_rec.voucher
+            if voucher.verification_status == FinancialVoucher.STATUS_DELETED:
+                voucher.verification_status = FinancialVoucher.STATUS_PENDING
+                voucher.deleted_by = None
+                voucher.deleted_at = None
+                voucher.deletion_reason = ''
+                voucher.save(update_fields=['verification_status', 'deleted_by', 'deleted_at', 'deletion_reason'])
         elif batch_voucher:
             voucher = batch_voucher
         else:
@@ -161,9 +222,11 @@ class TripFinancialService:
         if not trip.pk:
             return 0
 
-        # Direct links
+        # Direct links (excluding records already accounted for via TripAllocation for this trip)
         direct = trip.financial_records.exclude(
             record_type=FinancialRecord.RECORD_TYPE_INVOICE
+        ).exclude(
+            allocations__trip=trip
         ).filter(
             Q(category__type=TransactionCategory.TYPE_INCOME) | 
             Q(category__name__in=["Deductions", "TDS", "Shortage"])
@@ -185,10 +248,16 @@ class TripFinancialService:
             else:
                 direct_bill = bill.financial_records.exclude(
                     record_type=FinancialRecord.RECORD_TYPE_INVOICE
+                ).exclude(
+                    bill_allocations__bill=bill
                 ).filter(
                     Q(category__type=TransactionCategory.TYPE_INCOME) | 
                     Q(category__name__in=["Deductions", "TDS", "Shortage", "Credit Note", "Debit Note"])
                 ).aggregate(total=Sum('amount'))['total'] or 0
+
+                bill_allocs = bill.payment_allocations.aggregate(
+                    total=Sum('amount')
+                )['total'] or 0
                 
                 adjustments = 0
                 for adj in bill.adjustment_bills.select_related('category').all():
@@ -198,7 +267,7 @@ class TripFinancialService:
                         elif adj.category.name == 'Debit Note':
                             adjustments -= adj.rounded_total
                 
-                bill_pool = direct_bill + adjustments
+                bill_pool = direct_bill + bill_allocs + adjustments
                 if bill_pool_cache is not None:
                     bill_pool_cache[bill.pk] = bill_pool
 

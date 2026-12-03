@@ -43,7 +43,7 @@ class FinancialEntryReviewView(LoginRequiredMixin, PermissionRequiredMixin, Base
             'associated_trip__vehicle', 'associated_trip__route', 'associated_trip__party',
             'associated_bill__party', 'associated_bill__category',
             'associated_bill__original_bill', 'associated_bill__customer_bill',
-            'deleted_by'
+            'superseded_by_bill', 'deleted_by'
         ).prefetch_related(
             'allocations__trip__vehicle', 'allocations__trip__route', 'allocations__trip__party',
             'bill_allocations__bill__party', 'bill_allocations__bill__category',
@@ -53,7 +53,9 @@ class FinancialEntryReviewView(LoginRequiredMixin, PermissionRequiredMixin, Base
         queryset = FinancialVoucher.objects.select_related(
             'party', 'account', 'driver__user', 'created_by', 'verified_by', 'deleted_by'
         ).prefetch_related(
-            Prefetch('financial_records', queryset=records_prefetch_qs, to_attr='prefetched_all_records')
+            Prefetch('financial_records', queryset=records_prefetch_qs, to_attr='prefetched_all_records'),
+            'source_vouchers',
+            'billed_into_vouchers',
         )
 
         # Status filter (default to 'pending' to keep review focused)
@@ -96,7 +98,10 @@ class FinancialEntryReviewView(LoginRequiredMixin, PermissionRequiredMixin, Base
                 Q(financial_records__allocations__trip__trip_number__icontains=search) |
                 Q(financial_records__allocations__trip__lr_no__icontains=search) |
                 Q(financial_records__allocations__trip__vehicle__registration_plate__icontains=search) |
-                Q(financial_records__associated_bill__bill_number__icontains=search)
+                Q(financial_records__associated_bill__bill_number__icontains=search) |
+                Q(financial_records__superseded_by_bill__bill_number__icontains=search) |
+                Q(source_vouchers__voucher_number__icontains=search) |
+                Q(billed_into_vouchers__voucher_number__icontains=search)
             ).distinct()
 
         return queryset.order_by('-date', '-created_at')

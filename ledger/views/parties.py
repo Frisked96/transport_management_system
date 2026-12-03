@@ -218,6 +218,52 @@ class PartyDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView):
 
 
 
+def _collect_record_target_contributions(record, fk_id_attr, alloc_rel, alloc_target_id_attr):
+    """
+    Collects deduplicated target IDs and per-target contribution amounts for a
+    FinancialRecord being edited. Allocations take precedence over the direct FK,
+    so a record carrying both never double-counts the same target.
+    """
+    include_ids = set()
+    contributions = {}
+    if not record or record.record_type == FinancialRecord.RECORD_TYPE_INVOICE:
+        return include_ids, contributions
+
+    rec_amount = record.amount or Decimal('0')
+    alloc_targets = {}
+    for alloc in getattr(record, alloc_rel).all():
+        target_id = getattr(alloc, alloc_target_id_attr, None)
+        if target_id:
+            include_ids.add(target_id)
+            alloc_targets[target_id] = alloc_targets.get(target_id, Decimal('0')) + (alloc.amount or Decimal('0'))
+
+    contributions.update(alloc_targets)
+
+    direct_target_id = getattr(record, fk_id_attr, None)
+    if direct_target_id:
+        include_ids.add(direct_target_id)
+        if direct_target_id not in alloc_targets:
+            contributions[direct_target_id] = contributions.get(direct_target_id, Decimal('0')) + rec_amount
+
+    # Sibling fallback for TDS/deduction records without a direct target link
+    if not include_ids and record.voucher:
+        sibling_target_ids = set()
+        v_records = record.voucher.financial_records.exclude(pk=record.pk).prefetch_related(alloc_rel).all()
+        for vr in v_records:
+            vr_direct_id = getattr(vr, fk_id_attr, None)
+            if vr_direct_id:
+                sibling_target_ids.add(vr_direct_id)
+            for va in getattr(vr, alloc_rel).all():
+                va_target_id = getattr(va, alloc_target_id_attr, None)
+                if va_target_id:
+                    sibling_target_ids.add(va_target_id)
+        for tid in sibling_target_ids:
+            include_ids.add(tid)
+            contributions[tid] = contributions.get(tid, Decimal('0')) + rec_amount
+
+    return include_ids, contributions
+
+
 def get_party_unpaid_trips(request):
     """
     AJAX endpoint to get unpaid trips for a party (used in payment distribution).
@@ -243,36 +289,15 @@ def get_party_unpaid_trips(request):
                 
     if record_id:
         try:
-            from ledger.models import FinancialRecord
             record = FinancialRecord.objects.filter(pk=record_id).select_related(
                 'associated_trip', 'category', 'voucher'
             ).prefetch_related('allocations').first()
-            if record:
-                rec_amount = record.amount or Decimal('0')
-                if record.associated_trip_id:
-                    include_ids.add(record.associated_trip_id)
-                    record_contributions[record.associated_trip_id] = (
-                        record_contributions.get(record.associated_trip_id, Decimal('0')) + rec_amount
-                    )
-                for alloc in record.allocations.all():
-                    include_ids.add(alloc.trip_id)
-                    record_contributions[alloc.trip_id] = (
-                        record_contributions.get(alloc.trip_id, Decimal('0')) + (alloc.amount or Decimal('0'))
-                    )
-                # If TDS or payment record without direct trip, inspect other records in the same voucher
-                if not include_ids and record.voucher:
-                    v_records = record.voucher.financial_records.exclude(pk=record.pk).prefetch_related('allocations').all()
-                    for vr in v_records:
-                        if vr.associated_trip_id:
-                            include_ids.add(vr.associated_trip_id)
-                            record_contributions[vr.associated_trip_id] = (
-                                record_contributions.get(vr.associated_trip_id, Decimal('0')) + rec_amount
-                            )
-                        for va in vr.allocations.all():
-                            include_ids.add(va.trip_id)
-                            record_contributions[va.trip_id] = (
-                                record_contributions.get(va.trip_id, Decimal('0')) + rec_amount
-                            )
+            rec_ids, rec_contribs = _collect_record_target_contributions(
+                record, 'associated_trip_id', 'allocations', 'trip_id'
+            )
+            include_ids.update(rec_ids)
+            for k, v in rec_contribs.items():
+                record_contributions[k] = record_contributions.get(k, Decimal('0')) + v
         except Exception:
             pass
     
@@ -482,36 +507,15 @@ def get_party_bills(request):
 
     if record_id:
         try:
-            from ledger.models import FinancialRecord
             record = FinancialRecord.objects.filter(pk=record_id).select_related(
                 'associated_bill', 'category', 'voucher'
             ).prefetch_related('bill_allocations').first()
-            if record:
-                rec_amount = record.amount or Decimal('0')
-                if record.associated_bill_id:
-                    include_ids.add(record.associated_bill_id)
-                    record_contributions[record.associated_bill_id] = (
-                        record_contributions.get(record.associated_bill_id, Decimal('0')) + rec_amount
-                    )
-                for alloc in record.bill_allocations.all():
-                    include_ids.add(alloc.bill_id)
-                    record_contributions[alloc.bill_id] = (
-                        record_contributions.get(alloc.bill_id, Decimal('0')) + (alloc.amount or Decimal('0'))
-                    )
-                # If TDS or payment record without direct bill, inspect other records in the same voucher
-                if not include_ids and record.voucher:
-                    v_records = record.voucher.financial_records.exclude(pk=record.pk).prefetch_related('bill_allocations').all()
-                    for vr in v_records:
-                        if vr.associated_bill_id:
-                            include_ids.add(vr.associated_bill_id)
-                            record_contributions[vr.associated_bill_id] = (
-                                record_contributions.get(vr.associated_bill_id, Decimal('0')) + rec_amount
-                            )
-                        for va in vr.bill_allocations.all():
-                            include_ids.add(va.bill_id)
-                            record_contributions[va.bill_id] = (
-                                record_contributions.get(va.bill_id, Decimal('0')) + rec_amount
-                            )
+            rec_ids, rec_contribs = _collect_record_target_contributions(
+                record, 'associated_bill_id', 'bill_allocations', 'bill_id'
+            )
+            include_ids.update(rec_ids)
+            for k, v in rec_contribs.items():
+                record_contributions[k] = record_contributions.get(k, Decimal('0')) + v
         except Exception:
             pass
 

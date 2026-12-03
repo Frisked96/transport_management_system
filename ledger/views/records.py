@@ -524,18 +524,10 @@ class FinancialRecordCreateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
                     )
 
                     if form.cleaned_data.get('associated_bill'):
-                        BillAllocation.objects.create(
-                            financial_record=rec_target,
-                            bill=form.cleaned_data['associated_bill'],
-                            amount=settle_amt
-                        )
+                        queue_bill_refresh(form.cleaned_data['associated_bill'].pk)
 
                     if form.cleaned_data.get('associated_trip'):
-                        TripAllocation.objects.create(
-                            financial_record=rec_target,
-                            trip=form.cleaned_data['associated_trip'],
-                            amount=settle_amt
-                        )
+                        queue_trip_refresh(form.cleaned_data['associated_trip'].pk)
 
                     voucher.update_totals()
 
@@ -592,6 +584,8 @@ class FinancialRecordCreateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
 
                     if record_amount > 0:
                         self.object = form.save(commit=False)
+                        self.object.associated_trip = None
+                        self.object.associated_bill = None
                         self.object.amount = record_amount
                         if not self.object.description and auto_desc:
                             self.object.description = auto_desc
@@ -784,6 +778,8 @@ class FinancialRecordCreateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
 
                     # Single-Party Distribution Flow
                     self.object = form.save(commit=False)
+                    self.object.associated_bill = None
+                    self.object.associated_trip = None
                     self.object.paid_by_party = paid_by_party
                     self.object.recorded_by = self.request.user
                     self.object.voucher = voucher
@@ -816,7 +812,7 @@ class FinancialRecordCreateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
                             party=self.object.party,
                             paid_by_party=paid_by_party,
                             driver=self.object.driver,
-                            associated_bill=self.object.associated_bill,
+                            associated_bill=None,
                             record_type=self.object.record_type,
                             category=tds_category,
                             amount=tds_amount,
@@ -1087,8 +1083,10 @@ class FinancialRecordUpdateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
         return initial
 
     def form_valid(self, form):
-        # Capture pre-update state for alteration auditing
+        # Capture pre-update state for alteration auditing and cache refresh
         old_record = FinancialRecord.all_objects.filter(pk=self.object.pk).first()
+        old_assoc_bill_id = old_record.associated_bill_id if old_record else None
+        old_assoc_trip_id = old_record.associated_trip_id if old_record else None
         old_data = {
             'amount': old_record.amount if old_record else None,
             'date': str(old_record.date) if old_record else None,
@@ -1108,6 +1106,12 @@ class FinancialRecordUpdateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
                     # 1. Update the parent FinancialRecord
                     # When advance allocation is enabled, preserve header amount (full transaction)
                     self.object = form.save(commit=False)
+                    if old_assoc_bill_id:
+                        queue_bill_refresh(old_assoc_bill_id)
+                    if old_assoc_trip_id:
+                        queue_trip_refresh(old_assoc_trip_id)
+                    self.object.associated_trip = None
+                    self.object.associated_bill = None
                     if form.cleaned_data.get('allow_advance_allocation', False):
                         self.object.amount = form.cleaned_data.get('amount') or self.object.amount
                     self.object.verification_status = FinancialVoucher.STATUS_PENDING

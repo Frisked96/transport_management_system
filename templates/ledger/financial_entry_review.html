@@ -328,6 +328,8 @@
                         <p class="font-bold text-slate-800 mt-0.5 flex items-center">
                             <i class="fa-solid fa-building-columns text-emerald-600 mr-1.5 text-xs"></i>{{ voucher.account.name }}
                         </p>
+                    {% elif voucher.voucher_type == 'trip_accrual' %}
+                        <p class="text-slate-500 italic mt-0.5">Unassigned (Pending Billing)</p>
                     {% else %}
                         <p class="text-slate-400 italic mt-0.5">Non-Bank Adjustment</p>
                     {% endif %}
@@ -367,6 +369,18 @@
                         Receivable Accrual (No Bank Movement)
                     </span>
                 </div>
+
+                {% if voucher.billed_into_vouchers.all %}
+                <div class="flex flex-wrap items-center gap-2 pt-1">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-sky-800">Handed Off to Bill:</span>
+                    {% for bv in voucher.billed_into_vouchers.all %}
+                    <a href="?status=all&search={{ bv.voucher_number|urlencode }}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-300 font-mono text-[11px] font-bold hover:bg-sky-200 transition-colors">
+                        <i class="fa-solid fa-link text-[9px] text-sky-700"></i>
+                        <span>{{ bv.voucher_number }}</span>
+                    </a>
+                    {% endfor %}
+                </div>
+                {% endif %}
 
                 {% if voucher.affected_trips|length == 1 %}
                 {% with trip=voucher.affected_trips.0 %}
@@ -463,6 +477,18 @@
                         {% else %}Receivable Accrual{% endif %}
                     </span>
                 </div>
+
+                {% if voucher.source_vouchers.all %}
+                <div class="flex flex-wrap items-center gap-2 pt-1">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-slate-600">Source Trip Voucher{{ voucher.source_vouchers.all|length|pluralize }}:</span>
+                    {% for sv in voucher.source_vouchers.all %}
+                    <a href="?status=all&search={{ sv.voucher_number|urlencode }}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-50 text-cyan-900 border border-cyan-300 font-mono text-[11px] font-bold hover:bg-cyan-100 transition-colors">
+                        <i class="fa-solid fa-link text-[9px] text-cyan-700"></i>
+                        <span>{{ sv.voucher_number }}</span>
+                    </a>
+                    {% endfor %}
+                </div>
+                {% endif %}
 
                 <div class="overflow-x-auto border border-slate-200 rounded-lg bg-white">
                     <table class="w-full text-left text-xs whitespace-nowrap">
@@ -620,12 +646,12 @@
                 </span>
                 <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                     {% for rec in voucher.all_records %}
-                    <div class="{% if rec.is_deleted %}bg-rose-50/60 border-rose-200 opacity-80{% else %}bg-slate-50 border-slate-200 hover:border-emerald-300 hover:bg-slate-50/80{% endif %} border rounded-lg p-2.5 text-xs flex flex-col justify-between transition-colors group">
+                    <div class="{% if rec.is_deleted %}bg-rose-50/60 border-rose-200 opacity-80{% elif rec.superseded_by_bill_id %}bg-sky-50/50 border-sky-200{% else %}bg-slate-50 border-slate-200 hover:border-emerald-300 hover:bg-slate-50/80{% endif %} border rounded-lg p-2.5 text-xs flex flex-col justify-between transition-colors group">
                         <div class="flex items-center justify-between mb-1">
-                            <a href="{% url 'financialrecord-detail' rec.pk %}" class="font-bold hover:underline {% if rec.is_deleted %}text-rose-800 line-through{% else %}text-emerald-700 hover:text-emerald-900{% endif %} inline-flex items-center gap-1.5" title="View Financial Record #{{ rec.entry_number|default:rec.pk }}">
+                            <a href="{% url 'financialrecord-detail' rec.pk %}" class="font-bold hover:underline {% if rec.is_deleted %}text-rose-800 line-through{% elif rec.superseded_by_bill_id %}text-sky-800{% else %}text-emerald-700 hover:text-emerald-900{% endif %} inline-flex items-center gap-1.5" title="View Financial Record #{{ rec.entry_number|default:rec.pk }}">
                                 <span>#{{ rec.entry_number|default:rec.pk }}</span>
                                 <i class="fa-solid fa-arrow-up-right-from-square text-[9px] text-slate-400 group-hover:text-emerald-600"></i>
-                                {% if rec.is_deleted %}<span class="text-[9px] text-rose-600 no-underline font-bold ml-1 uppercase">[Deleted]</span>{% endif %}
+                                {% if rec.is_deleted %}<span class="text-[9px] text-rose-600 no-underline font-bold ml-1 uppercase">[Deleted]</span>{% elif rec.superseded_by_bill %}<span class="text-[9px] text-sky-700 no-underline font-bold ml-1 uppercase">[Billed → {{ rec.superseded_by_bill.bill_number|default:"Draft" }}]</span>{% endif %}
                             </a>
                             <span class="px-1.5 py-0.2 rounded text-[9px] font-bold uppercase
                                 {% if rec.is_deleted %}bg-rose-100 text-rose-800

@@ -208,6 +208,14 @@ class TripDetailView(LoginRequiredMixin, BaseTripPermissionMixin, DetailView):
         context['net_trip_profit'] = net_profit
         context['voucher'] = trip.voucher
         context['reference_number'] = trip.reference_number
+
+        # Deduplicate direct trip payments against TripAllocation rows so a record
+        # carrying both links is never displayed twice in Trip Detail.
+        alloc_fr_ids = {ta.financial_record_id for ta in trip.payment_allocations.all()}
+        context['direct_trip_records'] = [
+            rec for rec in trip.financial_records.all()
+            if rec.record_type != 'Invoice' and rec.pk not in alloc_fr_ids
+        ]
         return context
 
 
@@ -311,12 +319,17 @@ class TripCreateView(LoginRequiredMixin, PermissionRequiredMixin, View):
                 batch_voucher = None
                 if len(instances) > 1:
                     from ledger.services import VoucherService
-                    from ledger.models import FinancialVoucher, CompanyAccount
+                    from ledger.models import FinancialVoucher
                     first_party = instances[0].party
                     same_party = all(inst.party == first_party for inst in instances)
                     batch_party = first_party if same_party else None
                     first_date = instances[0].date or get_local_date()
-                    account = CompanyAccount.objects.first()
+                    veh_accounts = {
+                        inst.vehicle.company_account
+                        for inst in instances
+                        if inst.vehicle and inst.vehicle.company_account_id
+                    }
+                    account = next(iter(veh_accounts)) if len(veh_accounts) == 1 else None
 
                     batch_voucher = VoucherService.create_voucher(
                         date=first_date,

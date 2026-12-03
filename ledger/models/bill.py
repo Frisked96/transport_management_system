@@ -289,6 +289,26 @@ class Bill(models.Model):
 
                 affected_trips = list(self.trips.all())
 
+                # Unsupersede any handed-off trip accruals linked to this bill
+                # and clear source_vouchers links on the deleted bill's voucher.
+                superseded_records = list(
+                    FinancialRecord.all_objects.filter(superseded_by_bill=self).select_related('voucher')
+                )
+                if superseded_records:
+                    FinancialRecord.all_objects.filter(superseded_by_bill=self).update(superseded_by_bill=None)
+                    source_vouchers = {r.voucher for r in superseded_records if r.voucher_id}
+                    bill_voucher_ids = list(
+                        FinancialRecord.all_objects.filter(
+                            associated_bill=self,
+                            record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                            voucher__isnull=False,
+                        ).values_list('voucher_id', flat=True).distinct()
+                    )
+                    if bill_voucher_ids and source_vouchers:
+                        from ledger.models import FinancialVoucher
+                        for bv in FinancialVoucher.objects.filter(pk__in=bill_voucher_ids):
+                            bv.source_vouchers.remove(*source_vouchers)
+
                 # Soft-delete the consolidated invoice record associated with this bill
                 # Detach associated_bill reference so foreign key constraint is satisfied on bill deletion
                 for r in list(FinancialRecord.all_objects.filter(

@@ -2,7 +2,7 @@
 Allocation models for Ledger application
 """
 from django.db import models
-from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from trips.models import Trip
 from .financial_record import FinancialRecord
 
@@ -31,6 +31,23 @@ class TripAllocation(models.Model):
         verbose_name = 'Trip Allocation'
         verbose_name_plural = 'Trip Allocations'
         unique_together = ('financial_record', 'trip')
+
+    def clean(self):
+        super().clean()
+        if self.amount is not None and self.amount <= 0:
+            raise ValidationError("Allocated amount must be greater than zero.")
+        if self.financial_record_id and self.financial_record.record_type == FinancialRecord.RECORD_TYPE_INVOICE:
+            raise ValidationError("Invoice accrual records cannot be allocated to trips.")
+
+    def save(self, *args, **kwargs):
+        if self.financial_record_id and self.trip_id:
+            FinancialRecord.all_objects.filter(
+                pk=self.financial_record_id,
+                associated_trip_id=self.trip_id
+            ).update(associated_trip=None)
+            if 'financial_record' in self._state.fields_cache and self.financial_record.associated_trip_id == self.trip_id:
+                self.financial_record.associated_trip = None
+        super().save(*args, **kwargs)
 
     def __str__(self):
         try:
@@ -68,6 +85,23 @@ class BillAllocation(models.Model):
         verbose_name = 'Bill Allocation'
         verbose_name_plural = 'Bill Allocations'
         unique_together = ('financial_record', 'bill')
+
+    def clean(self):
+        super().clean()
+        if self.amount is not None and self.amount <= 0:
+            raise ValidationError("Allocated amount must be greater than zero.")
+        if self.financial_record_id and self.financial_record.record_type == FinancialRecord.RECORD_TYPE_INVOICE:
+            raise ValidationError("Invoice accrual records cannot be allocated to bills.")
+
+    def save(self, *args, **kwargs):
+        if self.financial_record_id and self.bill_id:
+            FinancialRecord.all_objects.filter(
+                pk=self.financial_record_id,
+                associated_bill_id=self.bill_id
+            ).update(associated_bill=None)
+            if 'financial_record' in self._state.fields_cache and self.financial_record.associated_bill_id == self.bill_id:
+                self.financial_record.associated_bill = None
+        super().save(*args, **kwargs)
 
     def __str__(self):
         try:

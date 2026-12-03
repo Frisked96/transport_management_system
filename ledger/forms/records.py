@@ -164,8 +164,13 @@ class FinancialRecordForm(forms.ModelForm):
 
             def _build_bill_queryset():
                 include_bill_ids = set()
-                if self.instance and self.instance.associated_bill_id:
-                    include_bill_ids.add(self.instance.associated_bill_id)
+                if self.instance and self.instance.pk:
+                    if self.instance.associated_bill_id:
+                        include_bill_ids.add(self.instance.associated_bill_id)
+                    if hasattr(self.instance, 'bill_allocations'):
+                        include_bill_ids.update(
+                            self.instance.bill_allocations.values_list('bill_id', flat=True)
+                        )
                 initial_bill = kwargs.get('initial', {}).get('associated_bill')
                 if initial_bill:
                     initial_bill_pk = initial_bill.pk if hasattr(initial_bill, 'pk') else initial_bill
@@ -198,13 +203,16 @@ class FinancialRecordForm(forms.ModelForm):
                 record_trip_ids = set()
                 record_contributions = {}
                 if self.instance and self.instance.pk:
-                    if self.instance.associated_trip_id:
-                        record_trip_ids.add(self.instance.associated_trip_id)
-                        record_contributions[self.instance.associated_trip_id] = self.instance.amount or Decimal('0')
+                    alloc_trips = {}
                     if hasattr(self.instance, 'allocations'):
                         for alloc in self.instance.allocations.all():
                             record_trip_ids.add(alloc.trip_id)
-                            record_contributions[alloc.trip_id] = record_contributions.get(alloc.trip_id, Decimal('0')) + (alloc.amount or Decimal('0'))
+                            alloc_trips[alloc.trip_id] = alloc_trips.get(alloc.trip_id, Decimal('0')) + (alloc.amount or Decimal('0'))
+                    record_contributions.update(alloc_trips)
+                    if self.instance.associated_trip_id:
+                        record_trip_ids.add(self.instance.associated_trip_id)
+                        if self.instance.associated_trip_id not in alloc_trips:
+                            record_contributions[self.instance.associated_trip_id] = self.instance.amount or Decimal('0')
 
                 initial_trip = kwargs.get('initial', {}).get('associated_trip')
                 if initial_trip:
@@ -400,6 +408,14 @@ class FinancialRecordForm(forms.ModelForm):
                         cleaned_data['tds_amount'] = total_b_tds
             except Exception:
                 pass
+
+        # Distribution JSON supersedes direct FK fields so records never carry duplicate links
+        if cleaned_data.get('payment_distribution'):
+            cleaned_data['associated_trip'] = None
+            cleaned_data['associated_bill'] = None
+        elif cleaned_data.get('bill_distribution'):
+            cleaned_data['associated_bill'] = None
+            cleaned_data['associated_trip'] = None
 
         amt = cleaned_data.get('amount')
         tds = cleaned_data.get('tds_amount')

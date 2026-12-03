@@ -230,6 +230,13 @@ class FinancialVoucher(models.Model):
         blank=True,
         verbose_name='Supporting Document'
     )
+    source_vouchers = models.ManyToManyField(
+        'self',
+        symmetrical=False,
+        blank=True,
+        related_name='billed_into_vouchers',
+        verbose_name='Source Trip Accrual Vouchers'
+    )
 
     class Meta:
         verbose_name = 'Financial Voucher'
@@ -305,7 +312,13 @@ class FinancialVoucher(models.Model):
         Distinguishes cash/bank payments from revenue/invoice accruals.
         """
         from ledger.models import FinancialRecord
-        records = list(self.financial_records.select_related('category').all())
+        if self.voucher_type == self.VOUCHER_TYPE_TRIP_ACCRUAL and self.verification_status != self.STATUS_DELETED:
+            # Preserve accrued revenue totals even after trip accruals are handed off to a Bill
+            records = list(
+                FinancialRecord.all_objects.filter(voucher=self, is_deleted=False).select_related('category')
+            )
+        else:
+            records = list(self.financial_records.select_related('category').all())
         payment_amt = Decimal('0.00')
         tds_amt = Decimal('0.00')
         ded_amt = Decimal('0.00')
