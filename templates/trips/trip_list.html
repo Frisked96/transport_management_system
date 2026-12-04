@@ -328,6 +328,11 @@
                                     {{ trip.annotated_status }}
                                 </span>
                                 <div class="flex items-center gap-1">
+                                    {% if trip.active_lorry_receipt and perms.trips.view_lorryreceipt %}
+                                    <a href="{% url 'lorry-receipt-detail' trip.active_lorry_receipt.pk %}" class="text-[8px] font-black text-indigo-700 bg-indigo-50 px-1 py-0.5 rounded border border-indigo-200 uppercase tracking-widest hover:bg-indigo-100">LR: {{ trip.active_lorry_receipt.lr_number }}</a>
+                                    {% elif trip.is_other_transporter_lr %}
+                                    <span class="text-[8px] font-black text-amber-700 bg-amber-50 px-1 py-0.5 rounded border border-amber-200 uppercase tracking-widest">Other LR{% if trip.lr_no %}: {{ trip.lr_no }}{% endif %}</span>
+                                    {% endif %}
                                     {% if trip.annotated_is_billed %}
                                     <span class="text-[8px] font-black text-blue-600 bg-blue-50 px-1 py-0.5 rounded border border-blue-100 uppercase tracking-widest">Billed</span>
                                     {% else %}
@@ -347,6 +352,11 @@
                         <td class="px-6 py-3 text-right">
                             <div class="flex items-center justify-end space-x-3 opacity-0 group-hover:opacity-100 transition-opacity">
                                 <a href="{% url 'trip-detail' trip.pk %}" class="text-slate-400 hover:text-emerald-600" title="View"><i class="fa-regular fa-eye"></i></a>
+                                {% if trip.active_lorry_receipt and perms.trips.view_lorryreceipt %}
+                                <a href="{% url 'lorry-receipt-print' trip.active_lorry_receipt.pk %}" target="_blank" class="text-slate-400 hover:text-indigo-600" title="Print LR Slip"><i class="fa-solid fa-print"></i></a>
+                                {% elif not trip.is_other_transporter_lr and perms.trips.add_lorryreceipt %}
+                                <a href="{% url 'lorry-receipt-create-from-trip' trip.pk %}" class="text-slate-400 hover:text-indigo-600" title="Generate LR Slip"><i class="fa-solid fa-file-circle-plus"></i></a>
+                                {% endif %}
                                 {% if perms.trips.change_trip %}
                                 <a href="{% url 'trip-update' trip.pk %}" class="text-slate-400 hover:text-blue-600" title="Edit"><i class="fa-regular fa-pen-to-square"></i></a>
                                 {% endif %}

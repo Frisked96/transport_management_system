@@ -1,0 +1,365 @@
+{% extends 'base.html' %}
+
+{% block title %}{% if is_edit %}Edit LR Slip {{ lr.lr_number }}{% else %}Generate LR Slip{% endif %} - TMS{% endblock %}
+
+{% block content %}
+<header class="mb-6">
+    <div class="flex items-center space-x-2 text-sm text-slate-500 mb-2">
+        <a href="{% url 'lorry-receipt-list' %}" class="hover:text-emerald-600 transition-colors">LR Slips</a>
+        <i class="fa-solid fa-chevron-right text-[10px]"></i>
+        {% if trip %}
+        <a href="{% url 'trip-detail' trip.pk %}" class="hover:text-emerald-600 transition-colors">{{ trip.trip_number }}</a>
+        <i class="fa-solid fa-chevron-right text-[10px]"></i>
+        {% endif %}
+        <span>{% if is_edit %}Edit LR Slip{% else %}Generate LR Slip{% endif %}</span>
+    </div>
+    <h1 class="text-3xl font-bold text-slate-900">
+        {% if is_edit %}Edit LR Slip: {{ lr.lr_number }}{% else %}Generate LR Slip{% endif %}
+    </h1>
+</header>
+
+{% if trip %}
+<div class="max-w-5xl mx-auto mb-5 bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+    <div>
+        <span class="text-[10px] font-black uppercase text-slate-400 block">Source Trip</span>
+        <span class="font-bold text-slate-900">{{ trip.trip_number }}</span>
+    </div>
+    <div>
+        <span class="text-[10px] font-black uppercase text-slate-400 block">Route</span>
+        <span class="font-bold text-slate-800">{{ trip.pickup_location|default:"-" }} → {{ trip.delivery_location|default:"-" }}</span>
+    </div>
+    <div>
+        <span class="text-[10px] font-black uppercase text-slate-400 block">Current Billed Party on Trip</span>
+        <span class="font-bold text-emerald-700">{{ trip.party.name }}</span>
+    </div>
+</div>
+{% endif %}
+
+<div class="max-w-5xl mx-auto">
+    <form method="post" id="lr-form" class="space-y-6">
+        {% csrf_token %}
+
+        {% if form.non_field_errors %}
+        <div class="bg-rose-50 border border-rose-200 text-rose-700 p-4 rounded-lg text-sm font-medium">
+            {{ form.non_field_errors }}
+        </div>
+        {% endif %}
+
+        <!-- Section 1: Firm, LR Number & Mandatory Trip Date / Vehicle -->
+        <div class="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+            <div class="bg-slate-800 px-5 py-3">
+                <h2 class="text-white font-bold uppercase tracking-wider text-xs">
+                    <i class="fa-solid fa-hashtag mr-2 opacity-75"></i>Firm, Numbering & Mandatory Trip Details
+                </h2>
+            </div>
+            <div class="p-5 grid grid-cols-1 md:grid-cols-12 gap-5">
+                {% if not is_edit %}
+                <div class="md:col-span-5">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Company Account (Firm) *</label>
+                    {{ form.company_account }}
+                    {% if form.company_account.errors %}<p class="text-rose-600 text-xs mt-1 font-bold">{{ form.company_account.errors.0 }}</p>{% endif %}
+                </div>
+                <div class="md:col-span-7">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">LR Numbering Mode</label>
+                    <div class="flex flex-wrap items-center gap-4 mt-1.5">
+                        {% for radio in form.number_mode %}
+                        <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                            {{ radio.tag }}
+                            <span>{{ radio.choice_label }}</span>
+                        </label>
+                        {% endfor %}
+                    </div>
+                    <div id="auto-lr-preview-box" class="mt-2 px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-800">
+                        Next Continuous LR #: <strong id="next-lr-preview" class="font-mono text-sm">{{ next_lr_preview|default:"Select firm..." }}</strong>
+                    </div>
+                    <div id="manual-lr-input-box" class="mt-2 hidden">
+                        {{ form.manual_lr_number }}
+                        {% if form.manual_lr_number.errors %}<p class="text-rose-600 text-xs mt-1 font-bold">{{ form.manual_lr_number.errors.0 }}</p>{% endif %}
+                        <p class="text-[10px] text-slate-500 mt-1">Must be unique for this Company Account. Continuous auto sequence skips manually claimed numbers.</p>
+                    </div>
+                </div>
+                {% else %}
+                <div class="md:col-span-6">
+                    <span class="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Company Account</span>
+                    <div class="px-3 py-2 bg-slate-100 border border-slate-200 rounded-md text-sm font-bold text-slate-700">{{ lr.company_account.name }}</div>
+                </div>
+                <div class="md:col-span-6">
+                    <span class="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Issued LR Number (Immutable)</span>
+                    <div class="px-3 py-2 bg-slate-100 border border-slate-200 rounded-md text-sm font-mono font-bold text-slate-900">{{ lr.lr_number }}</div>
+                </div>
+                {% endif %}
+
+                <div class="md:col-span-6">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Trip Date <span class="text-rose-500">*</span></label>
+                    {{ form.trip_date }}
+                    {% if form.trip_date.errors %}<p class="text-rose-600 text-xs mt-1 font-bold">{{ form.trip_date.errors.0 }}</p>{% endif %}
+                </div>
+                <div class="md:col-span-6">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Vehicle Number <span class="text-rose-500">*</span></label>
+                    {{ form.vehicle_number }}
+                    {% if form.vehicle_number.errors %}<p class="text-rose-600 text-xs mt-1 font-bold">{{ form.vehicle_number.errors.0 }}</p>{% endif %}
+                </div>
+            </div>
+        </div>
+
+        <!-- Section 2: Consignor, Consignee & Single Billed Party -->
+        <div class="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+            <div class="bg-slate-800 px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h2 class="text-white font-bold uppercase tracking-wider text-xs">
+                    <i class="fa-solid fa-handshake mr-2 opacity-75"></i>Consignor & Consignee (One Party Billed)
+                </h2>
+                <div class="flex items-center gap-4 text-xs text-white">
+                    <span class="uppercase text-[10px] font-bold text-slate-300">Bill To:</span>
+                    {% for radio in form.billed_to %}
+                    <label class="inline-flex items-center gap-1.5 font-bold cursor-pointer">
+                        {{ radio.tag }}
+                        <span>{{ radio.choice_label }}</span>
+                    </label>
+                    {% endfor %}
+                </div>
+            </div>
+            {% if form.billed_to.errors %}<p class="text-rose-600 text-xs px-5 pt-2 font-bold">{{ form.billed_to.errors.0 }}</p>{% endif %}
+
+            <div class="p-5 grid grid-cols-1 md:grid-cols-2 gap-6">
+                <!-- Consignor Card -->
+                <div id="consignor-card" class="border border-slate-200 rounded-lg p-4 space-y-3 bg-slate-50/50">
+                    <div class="flex items-center justify-between border-b border-slate-200 pb-2">
+                        <h3 class="text-xs font-black uppercase tracking-wider text-slate-700">Consignor (Sender)</h3>
+                        <span id="consignor-billed-badge" class="px-2 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black uppercase">Billed Party</span>
+                    </div>
+                    <div id="consignor-manual-toggle-row" class="flex items-center gap-2">
+                        {{ form.consignor_is_manual }}
+                        <label for="{{ form.consignor_is_manual.id_for_label }}" class="text-xs font-semibold text-slate-700 cursor-pointer">Enter Consignor Manually</label>
+                    </div>
+                    {% if form.consignor_is_manual.errors %}<p class="text-rose-600 text-xs font-bold">{{ form.consignor_is_manual.errors.0 }}</p>{% endif %}
+
+                    <div id="consignor-party-wrap">
+                        <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Select Party</label>
+                        {{ form.consignor_party }}
+                        {% if form.consignor_party.errors %}<p class="text-rose-600 text-xs mt-1 font-bold">{{ form.consignor_party.errors.0 }}</p>{% endif %}
+                    </div>
+                    <div id="consignor-manual-fields" class="space-y-2">
+                        <div>
+                            <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Consignor Name</label>
+                            {{ form.consignor_name }}
+                            {% if form.consignor_name.errors %}<p class="text-rose-600 text-xs mt-1 font-bold">{{ form.consignor_name.errors.0 }}</p>{% endif %}
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Consignor Address</label>
+                            {{ form.consignor_address }}
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Consignor GSTIN</label>
+                            {{ form.consignor_gstin }}
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Consignee Card -->
+                <div id="consignee-card" class="border border-slate-200 rounded-lg p-4 space-y-3 bg-slate-50/50">
+                    <div class="flex items-center justify-between border-b border-slate-200 pb-2">
+                        <h3 class="text-xs font-black uppercase tracking-wider text-slate-700">Consignee (Receiver)</h3>
+                        <span id="consignee-billed-badge" class="hidden px-2 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black uppercase">Billed Party</span>
+                    </div>
+                    <div id="consignee-manual-toggle-row" class="flex items-center gap-2">
+                        {{ form.consignee_is_manual }}
+                        <label for="{{ form.consignee_is_manual.id_for_label }}" class="text-xs font-semibold text-slate-700 cursor-pointer">Enter Consignee Manually</label>
+                    </div>
+                    {% if form.consignee_is_manual.errors %}<p class="text-rose-600 text-xs font-bold">{{ form.consignee_is_manual.errors.0 }}</p>{% endif %}
+
+                    <div id="consignee-party-wrap">
+                        <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Select Party</label>
+                        {{ form.consignee_party }}
+                        {% if form.consignee_party.errors %}<p class="text-rose-600 text-xs mt-1 font-bold">{{ form.consignee_party.errors.0 }}</p>{% endif %}
+                    </div>
+                    <div id="consignee-manual-fields" class="space-y-2">
+                        <div>
+                            <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Consignee Name</label>
+                            {{ form.consignee_name }}
+                            {% if form.consignee_name.errors %}<p class="text-rose-600 text-xs mt-1 font-bold">{{ form.consignee_name.errors.0 }}</p>{% endif %}
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Consignee Address</label>
+                            {{ form.consignee_address }}
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Consignee GSTIN</label>
+                            {{ form.consignee_gstin }}
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Section 3: Route, Driver & Cargo -->
+        <div class="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+            <div class="bg-slate-800 px-5 py-3">
+                <h2 class="text-white font-bold uppercase tracking-wider text-xs">
+                    <i class="fa-solid fa-boxes-stacked mr-2 opacity-75"></i>Route, Driver & Cargo Details
+                </h2>
+            </div>
+            <div class="p-5 grid grid-cols-1 md:grid-cols-12 gap-4">
+                <div class="md:col-span-6">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">From Location</label>
+                    {{ form.from_location }}
+                </div>
+                <div class="md:col-span-6">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">To Location</label>
+                    {{ form.to_location }}
+                </div>
+                <div class="md:col-span-4">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Driver Name</label>
+                    {{ form.driver_name }}
+                </div>
+                <div class="md:col-span-4">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Driver Phone</label>
+                    {{ form.driver_phone }}
+                </div>
+                <div class="md:col-span-4">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">E-Way Bill No</label>
+                    {{ form.eway_bill_no }}
+                </div>
+                <div class="md:col-span-6">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Material / Goods Description</label>
+                    {{ form.material_description }}
+                </div>
+                <div class="md:col-span-3">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Packages / Units</label>
+                    {{ form.packages_count }}
+                </div>
+                <div class="md:col-span-3">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Weight (MT)</label>
+                    {{ form.weight }}
+                </div>
+                <div class="md:col-span-4">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Freight Mode</label>
+                    {{ form.freight_basis }}
+                </div>
+                <div class="md:col-span-4">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Freight Amount (₹)</label>
+                    {{ form.freight_amount }}
+                </div>
+                <div class="md:col-span-4 flex items-end pb-2">
+                    <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                        {{ form.show_freight_on_slip }}
+                        <span>Display Freight Amount on Print</span>
+                    </label>
+                </div>
+                <div class="md:col-span-12">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Remarks</label>
+                    {{ form.remarks }}
+                </div>
+            </div>
+
+            <div class="bg-slate-50 px-5 py-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <a href="{% if is_edit %}{% url 'lorry-receipt-detail' lr.pk %}{% elif trip %}{% url 'trip-detail' trip.pk %}{% else %}{% url 'lorry-receipt-list' %}{% endif %}"
+                   class="text-sm font-bold text-slate-500 hover:text-slate-700">
+                    <i class="fa-solid fa-xmark mr-1"></i>Cancel
+                </a>
+                <div class="flex flex-wrap gap-2">
+                    <button type="submit" class="px-5 py-2.5 bg-slate-800 text-white rounded-lg text-xs font-black uppercase tracking-wider hover:bg-slate-900">
+                        <i class="fa-solid fa-check mr-1.5"></i>{% if is_edit %}Update LR Slip{% else %}Save LR Slip{% endif %}
+                    </button>
+                    <button type="submit" name="save_print" value="1" class="px-5 py-2.5 bg-emerald-600 text-white rounded-lg text-xs font-black uppercase tracking-wider hover:bg-emerald-700 shadow-sm">
+                        <i class="fa-solid fa-print mr-1.5"></i>{% if is_edit %}Update & Print PDF{% else %}Save & Print PDF{% endif %}
+                    </button>
+                </div>
+            </div>
+        </div>
+    </form>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+const PARTIES_MAP = {{ parties_json|safe }};
+
+$(document).ready(function() {
+    $('#id_company_account, #id_consignor_party, #id_consignee_party').select2({
+        theme: 'bootstrap-5',
+        width: '100%',
+        dropdownParent: $('body'),
+    });
+
+    function refreshLRNumberPreview() {
+        const accountId = $('#id_company_account').val();
+        const tripDate = $('#id_trip_date').val();
+        const $preview = $('#next-lr-preview');
+        if (!$preview.length) return;
+        if (!accountId) {
+            $preview.text('Select firm...');
+            return;
+        }
+        $.get("{% url 'get-next-lr-number' %}", { company_account_id: accountId, date: tripDate }, function(data) {
+            $preview.text(data.lr_number || '-');
+        });
+    }
+
+    function syncNumberMode() {
+        const mode = $('input[name="number_mode"]:checked').val();
+        if (mode === 'manual') {
+            $('#auto-lr-preview-box').addClass('hidden');
+            $('#manual-lr-input-box').removeClass('hidden');
+        } else {
+            $('#manual-lr-input-box').addClass('hidden');
+            $('#auto-lr-preview-box').removeClass('hidden');
+        }
+    }
+
+    function fillPartySnapshot(side) {
+        const partyId = $(`#id_${side}_party`).val();
+        const isManual = $(`#id_${side}_is_manual`).is(':checked');
+        if (!isManual && partyId && PARTIES_MAP[partyId]) {
+            const p = PARTIES_MAP[partyId];
+            $(`#id_${side}_name`).val(p.name);
+            $(`#id_${side}_address`).val(p.address);
+            $(`#id_${side}_gstin`).val(p.gstin);
+        }
+    }
+
+    function syncSideState(side, isBilled) {
+        const $manualCheck = $(`#id_${side}_is_manual`);
+        const $toggleRow = $(`#${side}-manual-toggle-row`);
+        const $partyWrap = $(`#${side}-party-wrap`);
+        const $manualFields = $(`#${side}-manual-fields`);
+        const $badge = $(`#${side}-billed-badge`);
+
+        if (isBilled) {
+            $manualCheck.prop('checked', false);
+            $toggleRow.addClass('hidden');
+            $badge.removeClass('hidden');
+            $partyWrap.removeClass('hidden');
+            $manualFields.addClass('hidden');
+            fillPartySnapshot(side);
+        } else {
+            $toggleRow.removeClass('hidden');
+            $badge.addClass('hidden');
+            if ($manualCheck.is(':checked')) {
+                $partyWrap.addClass('hidden');
+                $manualFields.removeClass('hidden');
+            } else {
+                $partyWrap.removeClass('hidden');
+                $manualFields.addClass('hidden');
+                fillPartySnapshot(side);
+            }
+        }
+    }
+
+    function syncBilledTo() {
+        const billedTo = $('input[name="billed_to"]:checked').val() || 'consignor';
+        syncSideState('consignor', billedTo === 'consignor');
+        syncSideState('consignee', billedTo === 'consignee');
+    }
+
+    $('#id_company_account, #id_trip_date').on('change', refreshLRNumberPreview);
+    $('input[name="number_mode"]').on('change', syncNumberMode);
+    $('input[name="billed_to"]').on('change', syncBilledTo);
+    $('#id_consignor_is_manual, #id_consignee_is_manual').on('change', syncBilledTo);
+    $('#id_consignor_party').on('change', function() { fillPartySnapshot('consignor'); });
+    $('#id_consignee_party').on('change', function() { fillPartySnapshot('consignee'); });
+
+    syncNumberMode();
+    syncBilledTo();
+});
+</script>
+{% endblock %}

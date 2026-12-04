@@ -30,7 +30,7 @@ def reference_data(request):
     to be cached in the browser's local storage.
     """
     parties = list(Party.objects.all().order_by('name').values('id', 'name'))
-    vehicles = list(Vehicle.objects.filter(status=Vehicle.STATUS_ACTIVE).order_by('registration_plate').values('id', 'registration_plate', 'make_model', 'ownership'))
+    vehicles = list(Vehicle.objects.filter(status=Vehicle.STATUS_ACTIVE).order_by('registration_plate').values('id', 'registration_plate', 'make_model', 'ownership', 'company_account_id'))
     routes = list(Route.objects.all().order_by('pickup_location').values('id', 'pickup_location', 'delivery_location', 'route_type', 'default_rate'))
     for r in routes:
         if r['route_type'] == 'intra':

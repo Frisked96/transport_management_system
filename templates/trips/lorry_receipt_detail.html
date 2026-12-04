@@ -1,0 +1,116 @@
+{% extends 'base.html' %}
+{% load ledger_extras %}
+
+{% block title %}LR Slip {{ lr.lr_number }} - TMS{% endblock %}
+
+{% block extra_css %}
+    {% include "ledger/partials/invoice_styles.html" %}
+{% endblock %}
+
+{% block content %}
+<div class="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4 d-print-none">
+    <div class="flex flex-wrap items-center gap-3">
+        {% if lr.trip %}
+        <a href="{% url 'trip-detail' lr.trip.pk %}" class="px-4 py-2 border border-slate-300 rounded-md bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 transition-colors">
+            <i class="fa-solid fa-arrow-left mr-2"></i>Back to Trip
+        </a>
+        {% endif %}
+        <a href="{% url 'lorry-receipt-list' %}" class="px-4 py-2 border border-slate-300 rounded-md bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 transition-colors">
+            <i class="fa-solid fa-list mr-2"></i>All LR Slips
+        </a>
+        <a href="{% url 'lorry-receipt-print' lr.pk %}" target="_blank" class="flex items-center px-4 py-2 bg-emerald-600 text-white rounded-md text-sm font-bold hover:bg-emerald-700 shadow-sm transition-colors">
+            <i class="fa-solid fa-print mr-2"></i>Print / Save PDF
+        </a>
+        <button type="button" onclick="handleShareLR()" class="flex items-center px-4 py-2 bg-indigo-600 text-white rounded-md text-sm font-bold hover:bg-indigo-700 shadow-sm transition-colors">
+            <i class="fa-solid fa-share-nodes mr-2"></i>Share
+        </button>
+    </div>
+
+    <div class="flex items-center gap-2">
+        {% if not lr.is_cancelled %}
+            {% if perms.trips.change_lorryreceipt %}
+            <a href="{% url 'lorry-receipt-update' lr.pk %}" class="px-4 py-2 border border-slate-300 rounded-md bg-white text-slate-700 text-sm font-bold hover:bg-slate-50 transition-colors">
+                <i class="fa-regular fa-pen-to-square mr-2"></i>Edit LR Slip
+            </a>
+            {% endif %}
+            {% if perms.trips.delete_lorryreceipt %}
+            <form method="post" action="{% url 'lorry-receipt-cancel' lr.pk %}" onsubmit="return confirm('Cancel LR Slip {{ lr.lr_number|escapejs }}? Its LR number will remain permanently retired and cannot be reused.');" class="inline">
+                {% csrf_token %}
+                <input type="hidden" name="cancellation_reason" value="Cancelled by user">
+                <button type="submit" class="px-4 py-2 border border-rose-200 rounded-md bg-rose-50 text-rose-700 text-sm font-bold hover:bg-rose-100 transition-colors">
+                    <i class="fa-solid fa-ban mr-2"></i>Cancel LR
+                </button>
+            </form>
+            {% endif %}
+        {% endif %}
+    </div>
+</div>
+
+{% if lr.is_cancelled %}
+<div class="mb-6 p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-center justify-between text-rose-800">
+    <div>
+        <p class="font-bold text-sm"><i class="fa-solid fa-circle-exclamation mr-2"></i>This LR Slip has been cancelled.</p>
+        <p class="text-xs mt-0.5">LR Number <strong>{{ lr.lr_number }}</strong> remains permanently retired under {{ lr.company_account.name }} and will never be repeated.</p>
+    </div>
+    {% if lr.trip and not lr.trip.active_lorry_receipt and lr.trip.lr_source == 'own' and perms.trips.add_lorryreceipt %}
+    <a href="{% url 'lorry-receipt-create-from-trip' lr.trip.pk %}" class="px-4 py-2 bg-emerald-600 text-white rounded-md text-xs font-bold hover:bg-emerald-700">
+        Generate New LR Slip
+    </a>
+    {% endif %}
+</div>
+{% endif %}
+
+<!-- Summary Card -->
+<div class="mb-6 p-4 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
+    <div>
+        <span class="block text-[10px] font-black uppercase text-slate-400">Company Account</span>
+        <span class="font-bold text-slate-800">{{ lr.company_account.name }}</span>
+    </div>
+    <div>
+        <span class="block text-[10px] font-black uppercase text-slate-400">Billed Party ({{ lr.get_billed_to_display }})</span>
+        {% if lr.billed_party %}
+        <a href="{% url 'party-detail' lr.billed_party.pk %}" class="font-bold text-emerald-700 hover:underline">{{ lr.billed_party.name }}</a>
+        {% else %}
+        <span class="text-slate-500">-</span>
+        {% endif %}
+    </div>
+    <div>
+        <span class="block text-[10px] font-black uppercase text-slate-400">Number Mode</span>
+        <span class="font-bold text-slate-800">{% if lr.is_manual_number %}Manual{% else %}Auto Continuous{% endif %}</span>
+    </div>
+    <div>
+        <span class="block text-[10px] font-black uppercase text-slate-400">Source Trip</span>
+        {% if lr.trip %}
+        <a href="{% url 'trip-detail' lr.trip.pk %}" class="font-bold text-blue-600 hover:underline">{{ lr.trip.trip_number }}</a>
+        {% else %}
+        <span class="text-slate-400">Trip Removed</span>
+        {% endif %}
+    </div>
+</div>
+
+<!-- Embedded LR Sheet Preview -->
+<div class="bg-white border border-slate-300 rounded-lg shadow-sm p-4 sm:p-8 max-w-4xl mx-auto">
+    {% include "trips/partials/lorry_receipt_content.html" %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    async function handleShareLR() {
+        const lrNum = "{{ lr.lr_number|escapejs }}";
+        const printUrl = window.location.origin + "{% url 'lorry-receipt-shared' lr.share_token %}";
+        const summaryText = `*LR Slip ${lrNum}*\nVehicle: {{ lr.vehicle_number|escapejs }}\nDate: {{ lr.trip_date|date:"d-m-Y" }}`;
+        const fullMessage = `${summaryText}\n\nView / Print LR Slip:\n${printUrl}`;
+
+        if (navigator.share) {
+            try {
+                await navigator.share({ title: `LR Slip ${lrNum}`, text: summaryText, url: printUrl });
+                return;
+            } catch (err) {
+                if (err.name === 'AbortError') return;
+            }
+        }
+        window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(fullMessage)}`, '_blank');
+    }
+</script>
+{% endblock %}

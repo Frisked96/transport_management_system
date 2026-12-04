@@ -42,6 +42,24 @@
                 <i class="fa-regular fa-trash-can mr-2"></i>Delete
             </a>
             {% endif %}
+            {% if trip.is_other_transporter_lr %}
+            <span class="px-3 py-2 border border-amber-200 rounded-md bg-amber-50 text-amber-800 text-xs font-bold">
+                <i class="fa-solid fa-building-flag mr-1.5"></i>Other Transporter LR{% if trip.lr_no %}: {{ trip.lr_no }}{% endif %}
+            </span>
+            {% elif trip.active_lorry_receipt %}
+                {% if perms.trips.view_lorryreceipt %}
+                <a href="{% url 'lorry-receipt-detail' trip.active_lorry_receipt.pk %}" class="px-4 py-2 border border-blue-200 rounded-md bg-blue-50 text-blue-700 text-sm font-bold hover:bg-blue-100 transition-colors">
+                    <i class="fa-solid fa-file-lines mr-2"></i>LR {{ trip.active_lorry_receipt.lr_number }}
+                </a>
+                <a href="{% url 'lorry-receipt-print' trip.active_lorry_receipt.pk %}" target="_blank" class="px-3 py-2 border border-slate-300 rounded-md bg-white text-slate-700 text-sm font-bold hover:bg-slate-50 transition-colors" title="Print LR Slip">
+                    <i class="fa-solid fa-print"></i>
+                </a>
+                {% endif %}
+            {% elif perms.trips.add_lorryreceipt %}
+            <a href="{% url 'lorry-receipt-create-from-trip' trip.pk %}" class="px-4 py-2 bg-indigo-600 text-white rounded-md text-sm font-bold hover:bg-indigo-700 shadow-sm transition-colors">
+                <i class="fa-solid fa-file-circle-plus mr-2"></i>Generate LR Slip
+            </a>
+            {% endif %}
             {% if not trip.annotated_is_billed and perms.ledger.add_financialrecord %}
             <a href="{% url 'bill-create' %}?party={{ trip.party.pk }}&trip_ids={{ trip.pk }}" class="px-4 py-2 bg-emerald-600 text-white rounded-md text-sm font-bold hover:bg-emerald-700 shadow-sm transition-colors">
                 <i class="fa-solid fa-file-invoice mr-2"></i>Generate Bill
@@ -113,7 +131,20 @@
                             </tr>
                             <tr class="border-b border-slate-50">
                                 <td class="py-2 text-slate-500 font-medium whitespace-nowrap pr-4">LR Number</td>
-                                <td class="py-2 text-slate-900 font-bold">{{ trip.lr_no|default:"-" }}</td>
+                                <td class="py-2 text-slate-900 font-bold">
+                                    {% if trip.active_lorry_receipt and perms.trips.view_lorryreceipt %}
+                                    <a href="{% url 'lorry-receipt-detail' trip.active_lorry_receipt.pk %}" class="text-indigo-600 hover:underline font-mono">{{ trip.active_lorry_receipt.lr_number }}</a>
+                                    {% elif trip.is_other_transporter_lr %}
+                                    <span>{{ trip.lr_no|default:"-" }}</span>
+                                    <span class="ml-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-amber-100 text-amber-700">Other LR</span>
+                                    {% else %}
+                                    {{ trip.lr_no|default:"-" }}
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            <tr class="border-b border-slate-50">
+                                <td class="py-2 text-slate-500 font-medium whitespace-nowrap pr-4">Company Firm</td>
+                                <td class="py-2 text-slate-900 font-bold">{{ trip.effective_company_account.name|default:"-" }}</td>
                             </tr>
                             <tr class="border-b border-slate-50">
                                 <td class="py-2 text-slate-500 font-medium whitespace-nowrap pr-4">Vehicle</td>

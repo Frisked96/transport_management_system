@@ -45,11 +45,19 @@ class TripForm(forms.ModelForm):
         label='GST Type',
         widget=forms.HiddenInput()
     )
+    lr_source = forms.ChoiceField(
+        choices=Trip.LR_SOURCE_CHOICES,
+        initial=Trip.LR_SOURCE_OWN,
+        required=False,
+        label='LR Source'
+    )
     
     class Meta:
         model = Trip
         fields = [
             'date',
+            'company_account',
+            'lr_source',
             'lr_no',
             'vehicle',
             'driver',
@@ -68,6 +76,8 @@ class TripForm(forms.ModelForm):
         labels = {
             'rate_per_ton': 'Rate',
             'lr_no': 'LR Number',
+            'company_account': 'Company Account (Optional)',
+            'lr_source': 'LR Source',
             'vendor_hire_amount': 'Vendor Hire (₹)',
             'gst_type_snapshot': 'GST Type',
         }
@@ -93,6 +103,10 @@ class TripForm(forms.ModelForm):
         self.fields['route'].required = True
         self.fields['party'].required = True
         self.fields['date'].required = True
+        self.fields['company_account'].required = False
+        self.fields['company_account'].empty_label = "Optional / Auto from Vehicle"
+        from ledger.models import CompanyAccount
+        self.fields['company_account'].queryset = CompanyAccount.objects.all().order_by('name')
         
         # Filter vehicles to only show active ones
         self.fields['vehicle'].queryset = Vehicle.objects.filter(
@@ -131,6 +145,10 @@ class TripForm(forms.ModelForm):
                 return 'GST'
             return 'GST'
         return val
+
+    def clean_lr_source(self):
+        val = self.cleaned_data.get('lr_source')
+        return val or Trip.LR_SOURCE_OWN
 
     def clean(self):
         cleaned_data = super().clean()

@@ -152,7 +152,7 @@
                             
                             <!-- Party -->
                             <div class="xl:col-span-3">
-                                <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Party *</label>
+                                <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1 party-label">Party *</label>
                                 <div class="relative select2-parent">{{ single_form.party }}</div>
                                 {% if single_form.party.errors %}<p class="text-rose-600 text-[10px] mt-1 font-bold">{{ single_form.party.errors.0 }}</p>{% endif %}
                             </div>
@@ -196,11 +196,23 @@
                                 {% if single_form.driver.errors %}<p class="text-rose-600 text-[10px] mt-1 font-bold">{{ single_form.driver.errors.0 }}</p>{% endif %}
                             </div>
 
+                            <!-- LR Source -->
+                            <div class="xl:col-span-2">
+                                <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">LR Source</label>
+                                {{ single_form.lr_source }}
+                            </div>
+
                             <!-- LR No -->
                             <div class="xl:col-span-2">
-                                <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">LR Number</label>
+                                <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1 lr-no-label">LR Number</label>
                                 {{ single_form.lr_no }}
                                 {% if single_form.lr_no.errors %}<p class="text-rose-600 text-[10px] mt-1 font-bold">{{ single_form.lr_no.errors.0 }}</p>{% endif %}
+                            </div>
+
+                            <!-- Optional Company Account -->
+                            <div class="xl:col-span-2">
+                                <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Firm (Optional)</label>
+                                <div class="relative select2-parent">{{ single_form.company_account }}</div>
                             </div>
 
                             <!-- Revenue Type -->
@@ -280,7 +292,7 @@
                         </div>
                         
                         <div class="xl:col-span-3">
-                            <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Party *</label>
+                            <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1 party-label">Party *</label>
                             <div class="relative select2-parent">{{ form.empty_form.party }}</div>
                         </div>
                         
@@ -316,8 +328,18 @@
                         </div>
 
                         <div class="xl:col-span-2">
-                            <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">LR Number</label>
+                            <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">LR Source</label>
+                            {{ form.empty_form.lr_source }}
+                        </div>
+
+                        <div class="xl:col-span-2">
+                            <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1 lr-no-label">LR Number</label>
                             {{ form.empty_form.lr_no }}
+                        </div>
+
+                        <div class="xl:col-span-2">
+                            <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Firm (Optional)</label>
+                            <div class="relative select2-parent">{{ form.empty_form.company_account }}</div>
                         </div>
 
                         <div class="xl:col-span-2">
@@ -546,7 +568,8 @@ $(document).ready(function() {
     function initSelect2($row) {
         $row.find('select').each(function() {
             const $select = $(this);
-            const name = $select.attr('name');
+            const name = $select.attr('name') || '';
+            if (name.endsWith('-lr_source')) return;
             const cachedData = getCachedData();
             
             let data = [];
@@ -740,6 +763,22 @@ $(document).ready(function() {
         
         $row.on('change', '[name$="-vehicle"]', function() {
             updateVendorHireState($row);
+            const vehicleId = $(this).val();
+            const $companySel = $row.find('[name$="-company_account"]');
+            const cachedData = getCachedData();
+            if (vehicleId && $companySel.length && !$companySel.val() && cachedData.vehicles) {
+                const vehicle = cachedData.vehicles.find(v => v.id.toString() === vehicleId.toString());
+                if (vehicle && vehicle.company_account_id) {
+                    $companySel.val(vehicle.company_account_id).trigger('change.select2');
+                }
+            }
+            saveDraft();
+        });
+
+        $row.on('change', '[name$="-lr_source"]', function() {
+            const isOther = $(this).val() === 'other';
+            $row.find('.party-label').text(isOther ? 'Billed Transporter *' : 'Party *');
+            $row.find('.lr-no-label').text(isOther ? "Other Transporter's LR #" : 'LR Number');
             saveDraft();
         });
     }
@@ -762,6 +801,8 @@ $(document).ready(function() {
             const prevParty = $(`[name="${prevPrefix}-party"]`).val();
             const prevRoute = $(`[name="${prevPrefix}-route"]`).val();
             const prevVehicle = $(`[name="${prevPrefix}-vehicle"]`).val();
+            const prevCompany = $(`[name="${prevPrefix}-company_account"]`).val();
+            const prevLRSource = $(`[name="${prevPrefix}-lr_source"]`).val();
             const prevRate = $(`[name="${prevPrefix}-rate_per_ton"]`).val();
             const prevRevenueType = $(`[name="${prevPrefix}-revenue_type"]`).val();
             const prevGst = $(`[name="${prevPrefix}-gst_type_snapshot"]`).val();
@@ -770,6 +811,8 @@ $(document).ready(function() {
             if (prevParty) $newRow.find(`[name="${newPrefix}-party"]`).val(prevParty);
             if (prevRoute) $newRow.find(`[name="${newPrefix}-route"]`).val(prevRoute);
             if (prevVehicle) $newRow.find(`[name="${newPrefix}-vehicle"]`).val(prevVehicle);
+            if (prevCompany) $newRow.find(`[name="${newPrefix}-company_account"]`).val(prevCompany);
+            if (prevLRSource) $newRow.find(`[name="${newPrefix}-lr_source"]`).val(prevLRSource);
             if (prevRate) $newRow.find(`[name="${newPrefix}-rate_per_ton"]`).val(prevRate);
             if (prevRevenueType) $newRow.find(`[name="${newPrefix}-revenue_type"]`).val(prevRevenueType);
             if (prevGst) {
@@ -1041,6 +1084,7 @@ $(document).ready(function() {
         attachRowListeners($(this));
         updateRevenue($(this));
         updateVendorHireState($(this));
+        $(this).find('[name$="-lr_source"]').trigger('change');
     });
 
     // Load draft if no validation errors are present on page load (which means fresh page load)

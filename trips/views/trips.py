@@ -33,8 +33,8 @@ class TripListView(LoginRequiredMixin, BaseTripPermissionMixin, ListView):
     def get_queryset(self):
         """Filter and sort trips based on user input and permissions"""
         queryset = self.get_queryset_for_user().with_payment_info().with_billing_info().select_related(
-            'vehicle', 'party', 'route'
-        )
+            'vehicle', 'vehicle__company_account', 'party', 'route', 'company_account'
+        ).prefetch_related('lorry_receipts')
         
         # Search functionality
         search = self.request.GET.get('search')
@@ -169,8 +169,10 @@ class TripDetailView(LoginRequiredMixin, BaseTripPermissionMixin, DetailView):
         We avoid complex annotations (with_payment_info) and use prefetching instead.
         """
         return self.get_queryset_for_user().select_related(
-            'vehicle', 'party', 'driver', 'route'
+            'vehicle', 'vehicle__company_account', 'party', 'driver', 'route', 'company_account'
         ).prefetch_related(
+            'lorry_receipts',
+            'lorry_receipts__company_account',
             'bills',
             'bills__category',
             'bills__financial_records',
@@ -325,9 +327,9 @@ class TripCreateView(LoginRequiredMixin, PermissionRequiredMixin, View):
                     batch_party = first_party if same_party else None
                     first_date = instances[0].date or get_local_date()
                     veh_accounts = {
-                        inst.vehicle.company_account
+                        inst.effective_company_account
                         for inst in instances
-                        if inst.vehicle and inst.vehicle.company_account_id
+                        if inst.effective_company_account
                     }
                     account = next(iter(veh_accounts)) if len(veh_accounts) == 1 else None
 

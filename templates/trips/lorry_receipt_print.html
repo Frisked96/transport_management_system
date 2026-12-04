@@ -1,0 +1,58 @@
+{% extends 'print_base.html' %}
+{% load static humanize ledger_extras %}
+
+{% block title %}LR Slip {{ lr.lr_number }} - {{ lr.vehicle_number }}{% endblock %}
+
+{% block extra_head %}
+    {% include "ledger/partials/invoice_styles.html" %}
+{% endblock %}
+
+{% block extra_print_controls %}
+    <button onclick="shareLRFromPrintView()" class="btn-share" id="btn-share-print" title="Share LR slip link">
+        <svg class="control-icon" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
+        <span>Share</span>
+    </button>
+{% endblock %}
+
+{% block content %}
+    <div class="page-container" id="lr-sheet">
+        {% include "trips/partials/lorry_receipt_content.html" %}
+    </div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    window.addEventListener('load', function() {
+        const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+        if (!isMobile) {
+            window.print();
+            window.onafterprint = function() { window.close(); };
+        }
+    });
+
+    async function shareLRFromPrintView() {
+        const lrNum = "{{ lr.lr_number|escapejs }}";
+        const vehicleNo = "{{ lr.vehicle_number|escapejs }}";
+        const printUrl = window.location.origin + "{% url 'lorry-receipt-shared' lr.share_token %}";
+        const summaryText = `*LR Slip ${lrNum}*\n` +
+                            `Vehicle: ${vehicleNo}\n` +
+                            `Date: {{ lr.trip_date|date:"d-m-Y" }}\n` +
+                            `Route: {{ lr.from_location|default:"-"|escapejs }} → {{ lr.to_location|default:"-"|escapejs }}`;
+        const fullMessage = `${summaryText}\n\nView / Print LR Slip:\n${printUrl}`;
+
+        if (navigator.share) {
+            try {
+                await navigator.share({
+                    title: `LR Slip ${lrNum}`,
+                    text: summaryText,
+                    url: printUrl
+                });
+                return;
+            } catch (err) {
+                if (err.name === 'AbortError') return;
+            }
+        }
+        window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(fullMessage)}`, '_blank');
+    }
+</script>
+{% endblock %}

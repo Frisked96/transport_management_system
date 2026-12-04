@@ -1,0 +1,159 @@
+{% load humanize ledger_extras %}
+
+<div class="invoice-wrapper" style="position: relative;">
+    {% if lr.is_cancelled %}
+    <div style="position: absolute; top: 38%; left: 50%; transform: translate(-50%, -50%) rotate(-25deg); font-size: 64px; font-weight: 900; color: rgba(220, 38, 38, 0.16); border: 6px solid rgba(220, 38, 38, 0.22); padding: 8px 28px; pointer-events: none; letter-spacing: 6px; z-index: 10;">
+        CANCELLED
+    </div>
+    {% endif %}
+
+    <div class="header-title">
+        Consignment Note / Lorry Receipt (LR)
+    </div>
+
+    <!-- Firm Header Snapshot -->
+    <table class="invoice-table" style="border-top: none;">
+        <tr>
+            <td width="68" style="padding: 10px; border-top: none; vertical-align: middle;">
+                <div class="company-logo-box">{{ lr.issuer_name|make_list|first|default:"L" }}</div>
+            </td>
+            <td style="padding: 10px; border-top: none;">
+                <div class="company-name">{{ lr.issuer_name }}</div>
+                {% if lr.issuer_address %}
+                <div style="font-size: 10px;">{{ lr.issuer_address|linebreaksbr }}</div>
+                {% endif %}
+                <div style="margin-top: 5px; font-weight: bold; font-size: 10px;">
+                    {% if lr.issuer_gstin %}GSTIN: {{ lr.issuer_gstin }}{% endif %}
+                    {% if lr.issuer_gstin and lr.issuer_phone %} | {% endif %}
+                    {% if lr.issuer_phone %}Mobile: {{ lr.issuer_phone }}{% endif %}
+                    {% if lr.issuer_pan %} | PAN: {{ lr.issuer_pan }}{% endif %}
+                </div>
+            </td>
+            <td width="34%" style="padding: 0; border-top: none; background-color: #f8fafc;">
+                <div class="section-header">LR Details</div>
+                <div style="padding: 8px 10px; line-height: 1.55;">
+                    LR No: <strong style="font-size: 13px;">{{ lr.lr_number }}</strong><br>
+                    Trip Date: <strong>{{ lr.trip_date|date:"d-m-Y" }}</strong><br>
+                    Vehicle No: <strong style="text-transform: uppercase;">{{ lr.vehicle_number }}</strong><br>
+                    {% if lr.trip %}Trip Ref: <strong>{{ lr.trip.trip_number }}</strong><br>{% endif %}
+                    Status: <strong style="text-transform: uppercase; {% if lr.is_cancelled %}color: #dc2626;{% else %}color: #059669;{% endif %}">{{ lr.get_status_display }}</strong>
+                </div>
+            </td>
+        </tr>
+    </table>
+
+    <!-- Consignor & Consignee -->
+    <table class="invoice-table" style="border-top: none;">
+        <tr>
+            <td width="50%" style="padding: 0; border-top: none;">
+                <div class="section-header" style="display: flex; justify-content: space-between; align-items: center;">
+                    <span>Consignor (Sender)</span>
+                    {% if lr.billed_to == 'consignor' %}
+                    <span style="background: #0f172a; color: #fff; padding: 1px 6px; border-radius: 3px; font-size: 8px;">BILLED PARTY</span>
+                    {% endif %}
+                </div>
+                <div style="padding: 10px; line-height: 1.5; min-height: 68px;">
+                    <strong style="font-size: 12px;">{{ lr.consignor_name|default:"-" }}</strong><br>
+                    {% if lr.consignor_address %}{{ lr.consignor_address|linebreaksbr }}<br>{% endif %}
+                    {% if lr.consignor_gstin %}GSTIN: <strong>{{ lr.consignor_gstin }}</strong>{% endif %}
+                </div>
+            </td>
+            <td width="50%" style="padding: 0; border-top: none;">
+                <div class="section-header" style="display: flex; justify-content: space-between; align-items: center;">
+                    <span>Consignee (Receiver)</span>
+                    {% if lr.billed_to == 'consignee' %}
+                    <span style="background: #0f172a; color: #fff; padding: 1px 6px; border-radius: 3px; font-size: 8px;">BILLED PARTY</span>
+                    {% endif %}
+                </div>
+                <div style="padding: 10px; line-height: 1.5; min-height: 68px;">
+                    <strong style="font-size: 12px;">{{ lr.consignee_name|default:"-" }}</strong><br>
+                    {% if lr.consignee_address %}{{ lr.consignee_address|linebreaksbr }}<br>{% endif %}
+                    {% if lr.consignee_gstin %}GSTIN: <strong>{{ lr.consignee_gstin }}</strong>{% endif %}
+                </div>
+            </td>
+        </tr>
+    </table>
+
+    <!-- Route & Transport Strip -->
+    <table class="invoice-table" style="border-top: none;">
+        <tr>
+            <td width="25%" style="border-top: none;">
+                <span style="font-size: 9px; color: #475569; text-transform: uppercase; font-weight: bold;">From</span><br>
+                <strong>{{ lr.from_location|default:"-" }}</strong>
+            </td>
+            <td width="25%" style="border-top: none;">
+                <span style="font-size: 9px; color: #475569; text-transform: uppercase; font-weight: bold;">To</span><br>
+                <strong>{{ lr.to_location|default:"-" }}</strong>
+            </td>
+            <td width="25%" style="border-top: none;">
+                <span style="font-size: 9px; color: #475569; text-transform: uppercase; font-weight: bold;">Driver</span><br>
+                <strong>{{ lr.driver_name|default:"-" }}</strong>
+                {% if lr.driver_phone %}<br><span style="font-size: 9px;">Ph: {{ lr.driver_phone }}</span>{% endif %}
+            </td>
+            <td width="25%" style="border-top: none;">
+                <span style="font-size: 9px; color: #475569; text-transform: uppercase; font-weight: bold;">E-Way Bill / Freight</span><br>
+                <strong>{{ lr.eway_bill_no|default:"-" }}</strong><br>
+                <span style="font-size: 9px;">Mode: <strong>{{ lr.get_freight_basis_display }}</strong></span>
+            </td>
+        </tr>
+    </table>
+
+    <!-- Cargo Details -->
+    <table class="invoice-table" style="border-top: none;">
+        <thead>
+            <tr>
+                <th width="12%">Packages</th>
+                <th width="46%">Description of Goods / Material</th>
+                <th width="16%" class="text-right">Weight (MT)</th>
+                <th width="26%" class="text-right">Freight Charges</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td class="text-center" style="min-height: 75px;">{{ lr.packages_count|default:"-" }}</td>
+                <td style="height: 75px;">
+                    <strong>{{ lr.material_description|default:"General Goods / Transport Cargo" }}</strong>
+                    {% if lr.remarks %}
+                    <div style="margin-top: 6px; font-size: 9px; color: #475569;">
+                        <strong>Remarks:</strong> {{ lr.remarks|linebreaksbr }}
+                    </div>
+                    {% endif %}
+                </td>
+                <td class="text-right font-bold">
+                    {% if lr.weight %}{{ lr.weight|indian_comma }} MT{% else %}-{% endif %}
+                </td>
+                <td class="text-right">
+                    {% if lr.show_freight_on_slip and lr.freight_amount %}
+                    <strong class="rupee-symbol">₹{{ lr.freight_amount|indian_comma }}</strong><br>
+                    <span style="font-size: 9px; color: #475569;">{{ lr.get_freight_basis_display }}</span>
+                    {% else %}
+                    <strong>{{ lr.get_freight_basis_display }}</strong>
+                    {% endif %}
+                </td>
+            </tr>
+        </tbody>
+    </table>
+
+    <!-- Terms & Signatures -->
+    <div class="terms-bar" style="border-top: none;">
+        <strong>Conditions of Carriage:</strong> Goods booked at owner's risk. Subject to local jurisdiction only. Please verify weight and condition upon delivery.
+        {% if lr.is_cancelled and lr.cancellation_reason %}
+        <br><strong style="color: #dc2626;">Cancellation Reason:</strong> {{ lr.cancellation_reason }}
+        {% endif %}
+    </div>
+
+    <table class="invoice-table" style="border-top: none;">
+        <tr>
+            <td width="34%" style="border-top: none; height: 75px; vertical-align: bottom; text-align: center;">
+                <span style="font-size: 9px; color: #475569;">Consignor / Sender Signature</span>
+            </td>
+            <td width="33%" style="border-top: none; height: 75px; vertical-align: bottom; text-align: center;">
+                <span style="font-size: 9px; color: #475569;">Driver / Receiver Signature</span>
+            </td>
+            <td width="33%" style="border-top: none; height: 75px; vertical-align: bottom; text-align: right; padding-right: 12px;">
+                <div style="font-size: 9px; color: #475569; margin-bottom: 24px;">For <strong>{{ lr.issuer_name }}</strong></div>
+                <span style="font-size: 9px; font-weight: bold;">{{ lr.issuer_authorized_signatory|default:"Authorized Signatory" }}</span>
+            </td>
+        </tr>
+    </table>
+</div>

@@ -31,6 +31,38 @@ class CompanyAccount(models.Model):
     invoice_padding = models.PositiveIntegerField(default=4, help_text="Number of digits for the sequence (e.g. 4 for 0001)")
     invoice_sequence_start = models.PositiveIntegerField(default=1, help_text="Start the sequence from this number")
 
+    # LR Slip Generation Details
+    lr_prefix = models.CharField(
+        max_length=50,
+        default="LR/{YYYY}/",
+        blank=True,
+        verbose_name="LR Prefix",
+        help_text="Prefix for LR numbers. Use {YYYY} for year (leave blank for plain numbers)."
+    )
+    lr_suffix = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+        verbose_name="LR Suffix",
+        help_text="Optional suffix for LR numbers."
+    )
+    lr_padding = models.PositiveIntegerField(
+        default=4,
+        verbose_name="LR Padding",
+        help_text="Number of digits for the LR sequence (e.g. 4 for 0001; 1 for unpadded)."
+    )
+    lr_sequence_start = models.PositiveIntegerField(
+        default=1,
+        verbose_name="LR Sequence Start",
+        help_text="Start the LR sequence from this number."
+    )
+    lr_last_number = models.PositiveIntegerField(
+        default=0,
+        editable=False,
+        verbose_name="Last Auto LR Sequence",
+        help_text="Monotonic counter of the highest continuous auto-issued LR sequence number."
+    )
+
     # Denormalized Balance Fields
     current_balance_cached = models.DecimalField(
         max_digits=12, 

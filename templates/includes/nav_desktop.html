@@ -2,6 +2,11 @@
     <a class="px-3 py-2 rounded-md {% if request.resolver_match.url_name == 'trip-list' %}bg-slate-900 text-white{% else %}text-slate-300 hover:bg-slate-700 hover:text-white{% endif %}" href="{% url 'trip-list' %}">
         <i class="fa-solid fa-truck mr-2"></i>Trips
     </a>
+    {% if user.is_authenticated and perms.trips.view_lorryreceipt %}
+    <a class="px-3 py-2 rounded-md {% if 'lorry-receipt' in request.resolver_match.url_name|default:'' %}bg-slate-900 text-white{% else %}text-slate-300 hover:bg-slate-700 hover:text-white{% endif %}" href="{% url 'lorry-receipt-list' %}">
+        <i class="fa-solid fa-file-lines mr-2"></i>LR Slips
+    </a>
+    {% endif %}
     
     {% if user.is_authenticated %}
     {% if user.is_superuser or perms.trips.view_route or perms.fleet.view_vehicle or perms.documents.view_document or perms.fleet.view_maintenancerecord or perms.fleet.view_tyre %}

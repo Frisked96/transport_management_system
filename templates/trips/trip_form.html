@@ -75,9 +75,20 @@
                         {% if form.date.errors %}<p class="text-rose-600 text-[10px] mt-1 font-bold">{{ form.date.errors.0 }}</p>{% endif %}
                     </div>
                     <div class="md:col-span-3">
-                        <label class="block text-xs sm:text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">LR Number</label>
+                        <label class="block text-xs sm:text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">LR Source</label>
+                        {{ form.lr_source }}
+                    </div>
+                    <div class="md:col-span-3">
+                        <label id="lr-no-label" class="block text-xs sm:text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">LR Number</label>
                         {{ form.lr_no }}
                         {% if form.lr_no.errors %}<p class="text-rose-600 text-[10px] mt-1 font-bold">{{ form.lr_no.errors.0 }}</p>{% endif %}
+                    </div>
+                    <div class="md:col-span-3">
+                        <label class="block text-xs sm:text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Company Account (Optional)</label>
+                        <div class="relative select2-parent">
+                            {{ form.company_account }}
+                        </div>
+                        {% if form.company_account.errors %}<p class="text-rose-600 text-[10px] mt-1 font-bold">{{ form.company_account.errors.0 }}</p>{% endif %}
                     </div>
                     <div class="md:col-span-3">
                         <label class="block text-xs sm:text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Vehicle</label>
@@ -96,7 +107,7 @@
 
                     <!-- Row 2: Billing & Route -->
                     <div class="md:col-span-6">
-                        <label class="block text-xs sm:text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Party / Client <span class="text-rose-500">*</span></label>
+                        <label id="party-label" class="block text-xs sm:text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Party / Client <span class="text-rose-500">*</span></label>
                         <div class="relative select2-parent">
                             {{ form.party }}
                         </div>
@@ -215,7 +226,7 @@
 $(document).ready(function() {
     const isBilledTrip = document.getElementById('trip-form-config')?.dataset.isBilled === 'true';
     // Initialize Select2 with dropdown attached to body for correct viewport positioning
-    $('#id_vehicle, #id_driver, #id_party, #id_route').each(function() {
+    $('#id_vehicle, #id_driver, #id_party, #id_route, #id_company_account').each(function() {
         $(this).select2({
             theme: 'bootstrap-5',
             width: '100%',
@@ -333,8 +344,9 @@ $(document).ready(function() {
     const $vehicleSelect = $('#id_vehicle');
     const $vendorHireContainer = $('#vendor-hire-container');
     
-    // Build a map of vehicle ID -> ownership from cached reference data
+    // Build a map of vehicle ID -> ownership & company_account from cached reference data
     let vehicleOwnership = {};
+    let vehicleCompanyAccount = {};
     try {
         const cached = localStorage.getItem('tms_reference_data');
         if (cached) {
@@ -342,10 +354,32 @@ $(document).ready(function() {
             if (data.vehicles) {
                 data.vehicles.forEach(v => {
                     vehicleOwnership[v.id] = v.ownership;
+                    vehicleCompanyAccount[v.id] = v.company_account_id;
                 });
             }
         }
     } catch(e) {}
+
+    const $companyAccountSelect = $('#id_company_account');
+    function syncCompanyAccountFromVehicle() {
+        const vehicleId = $vehicleSelect.val();
+        if (vehicleId && !$companyAccountSelect.val() && vehicleCompanyAccount[vehicleId]) {
+            $companyAccountSelect.val(vehicleCompanyAccount[vehicleId]).trigger('change.select2');
+        }
+    }
+
+    function syncLRSourceLabels() {
+        const src = $('#id_lr_source').val();
+        if (src === 'other') {
+            $('#party-label').html('Billed Transporter <span class="text-rose-500">*</span>');
+            $('#lr-no-label').text("Other Transporter's LR #");
+        } else {
+            $('#party-label').html('Party / Client <span class="text-rose-500">*</span>');
+            $('#lr-no-label').text('LR Number');
+        }
+    }
+    $('#id_lr_source').on('change', syncLRSourceLabels);
+    syncLRSourceLabels();
     
     function toggleVendorHire() {
         const vehicleId = $vehicleSelect.val();
@@ -357,12 +391,16 @@ $(document).ready(function() {
         }
     }
     
-    $vehicleSelect.on('change', toggleVendorHire);
+    $vehicleSelect.on('change', function() {
+        toggleVendorHire();
+        syncCompanyAccountFromVehicle();
+    });
     // Also update on data sync
     $(document).on('tms:data-synced', function(e, data) {
         if (data.vehicles) {
             data.vehicles.forEach(v => {
                 vehicleOwnership[v.id] = v.ownership;
+                vehicleCompanyAccount[v.id] = v.company_account_id;
             });
             toggleVendorHire();
         }

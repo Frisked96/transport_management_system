@@ -67,28 +67,23 @@ class TripFinancialService:
             type=TransactionCategory.TYPE_INCOME
         )
 
-        # Only assign an account if the vehicle itself is linked to a firm;
-        # otherwise keep None until a Bill selects the issuing firm.
-        account = (
-            trip.vehicle.company_account
-            if (trip.vehicle and trip.vehicle.company_account_id)
-            else None
-        )
+        # Resolve effective company account: explicit trip company_account, else owned vehicle's account.
+        account = getattr(trip, 'effective_company_account', None)
+        if account is None and trip.vehicle and trip.vehicle.company_account_id:
+            account = trip.vehicle.company_account
 
         trip_date = trip.date or get_local_date()
         user = trip.created_by or getattr(trip, '_current_user', None)
 
         batch_voucher = getattr(trip, '_batch_voucher', None)
-        existing_rec = FinancialRecord.all_objects.filter(
+        customer_accrual_qs = FinancialRecord.all_objects.filter(
             associated_trip=trip,
             record_type=FinancialRecord.RECORD_TYPE_INVOICE,
-            is_deleted=False,
-        ).select_related('voucher').first()
+        ).exclude(category__name='Lorry Hire').select_related('voucher')
+
+        existing_rec = customer_accrual_qs.filter(is_deleted=False).first()
         if not existing_rec:
-            existing_rec = FinancialRecord.all_objects.filter(
-                associated_trip=trip,
-                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
-            ).select_related('voucher').first()
+            existing_rec = customer_accrual_qs.first()
 
         # If restoring a handed-off or legacy soft-deleted accrual, reactivate all trip accruals on this trip
         reactivate_qs = FinancialRecord.all_objects.filter(
@@ -105,15 +100,26 @@ class TripFinancialService:
                 deleted_by=None,
                 deletion_reason='',
             )
+            if existing_rec:
+                existing_rec.refresh_from_db()
 
         if existing_rec and existing_rec.voucher:
             voucher = existing_rec.voucher
+            voucher_updates = []
             if voucher.verification_status == FinancialVoucher.STATUS_DELETED:
                 voucher.verification_status = FinancialVoucher.STATUS_PENDING
                 voucher.deleted_by = None
                 voucher.deleted_at = None
                 voucher.deletion_reason = ''
-                voucher.save(update_fields=['verification_status', 'deleted_by', 'deleted_at', 'deletion_reason'])
+                voucher_updates.extend(['verification_status', 'deleted_by', 'deleted_at', 'deletion_reason'])
+            if voucher.party_id != trip.party_id:
+                voucher.party = trip.party
+                voucher_updates.append('party')
+            if voucher.account_id != (account.pk if account else None):
+                voucher.account = account
+                voucher_updates.append('account')
+            if voucher_updates:
+                voucher.save(update_fields=voucher_updates)
         elif batch_voucher:
             voucher = batch_voucher
         else:
@@ -126,22 +132,32 @@ class TripFinancialService:
                 description=f"Trip #{trip.trip_number} Accrual"
             )
 
-        # Customer revenue accrual
-        FinancialRecord.objects.update_or_create(
-            associated_trip=trip,
-            record_type=FinancialRecord.RECORD_TYPE_INVOICE,
-            party=trip.party,
-            defaults={
-                'date': trip_date,
-                'account': account,
-                'category': category,
-                'amount': trip.total_revenue,
-                'description': f"Accrual for Trip {trip.trip_number}",
-                'voucher': voucher,
-                'recorded_by': user,
-                'verification_status': FinancialVoucher.STATUS_PENDING,
-            }
-        )
+        # Customer revenue accrual (update in-place if party changed so old party balance is refreshed)
+        if existing_rec:
+            existing_rec.party = trip.party
+            existing_rec.date = trip_date
+            existing_rec.account = account
+            existing_rec.category = category
+            existing_rec.amount = trip.total_revenue
+            existing_rec.description = f"Accrual for Trip {trip.trip_number}"
+            existing_rec.voucher = voucher
+            existing_rec.recorded_by = user
+            existing_rec.verification_status = FinancialVoucher.STATUS_PENDING
+            existing_rec.save()
+        else:
+            FinancialRecord.objects.create(
+                associated_trip=trip,
+                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                party=trip.party,
+                date=trip_date,
+                account=account,
+                category=category,
+                amount=trip.total_revenue,
+                description=f"Accrual for Trip {trip.trip_number}",
+                voucher=voucher,
+                recorded_by=user,
+                verification_status=FinancialVoucher.STATUS_PENDING,
+            )
 
         # Vendor hire accrual for attached vehicles
         if (trip.vehicle and trip.vehicle.is_attached and 

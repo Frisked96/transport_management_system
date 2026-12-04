@@ -53,6 +53,11 @@
             <a class="flex items-center px-3 py-3 rounded-lg text-sm font-bold {% if request.resolver_match.url_name == 'trip-list' %}bg-emerald-600/20 text-emerald-400{% else %}text-slate-300 hover:bg-slate-700 hover:text-white{% endif %} transition-colors" href="{% url 'trip-list' %}">
                 <i class="fa-solid fa-truck mr-3 w-5 text-center"></i>Trips
             </a>
+            {% if perms.trips.view_lorryreceipt %}
+            <a class="flex items-center px-3 py-3 rounded-lg text-sm font-bold {% if 'lorry-receipt' in request.resolver_match.url_name|default:'' %}bg-emerald-600/20 text-emerald-400{% else %}text-slate-300 hover:bg-slate-700 hover:text-white{% endif %} transition-colors" href="{% url 'lorry-receipt-list' %}">
+                <i class="fa-solid fa-file-lines mr-3 w-5 text-center"></i>LR Slips
+            </a>
+            {% endif %}
 
             <!-- Fleet Section -->
             {% if user.is_superuser or perms.trips.view_route or perms.fleet.view_vehicle or perms.documents.view_document or perms.fleet.view_maintenancerecord or perms.fleet.view_tyre %}

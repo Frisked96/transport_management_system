@@ -25,6 +25,16 @@ from .api import (
     get_autocomplete_suggestions,
     trip_export_excel,
 )
+from .lorry_receipt import (
+    LorryReceiptListView,
+    LorryReceiptCreateFromTripView,
+    LorryReceiptDetailView,
+    LorryReceiptUpdateView,
+    LorryReceiptCancelView,
+    print_lorry_receipt,
+    shared_lorry_receipt_view,
+    get_next_lr_number,
+)
 
 __all__ = [
     'BaseTripPermissionMixin',
@@ -44,4 +54,12 @@ __all__ = [
     'reference_data',
     'get_autocomplete_suggestions',
     'trip_export_excel',
+    'LorryReceiptListView',
+    'LorryReceiptCreateFromTripView',
+    'LorryReceiptDetailView',
+    'LorryReceiptUpdateView',
+    'LorryReceiptCancelView',
+    'print_lorry_receipt',
+    'shared_lorry_receipt_view',
+    'get_next_lr_number',
 ]

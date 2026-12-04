@@ -40,6 +40,15 @@ class Trip(models.Model):
         (REVENUE_FIXED, 'Fixed'),
     ]
 
+    # LR Source choices
+    LR_SOURCE_OWN = 'own'
+    LR_SOURCE_OTHER = 'other'
+
+    LR_SOURCE_CHOICES = [
+        (LR_SOURCE_OWN, 'Own LR'),
+        (LR_SOURCE_OTHER, "Other Transporter's LR"),
+    ]
+
     # Unique trip identifier
     trip_number = models.CharField(
         max_length=100,
@@ -48,12 +57,30 @@ class Trip(models.Model):
         blank=True
     )
 
-    # LR Number
+    # LR Number & Source
     lr_no = models.CharField(
         max_length=100,
         verbose_name='LR No',
         blank=True,
         null=True
+    )
+    lr_source = models.CharField(
+        max_length=10,
+        choices=LR_SOURCE_CHOICES,
+        default=LR_SOURCE_OWN,
+        verbose_name='LR Source',
+        help_text="Select 'Own LR' if we issue the LR slip, or 'Other Transporter's LR' if operating on another transporter's LR."
+    )
+
+    # Optional Company Account (Firm) ownership of this trip
+    company_account = models.ForeignKey(
+        'ledger.CompanyAccount',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='trips',
+        verbose_name='Company Account',
+        help_text='Optional firm/company account this trip belongs to'
     )
     
     # Revenue type
@@ -788,6 +815,36 @@ class Trip(models.Model):
         from django.db.models import Sum
         val = self.get_toll_entries().aggregate(total=Sum('amount'))['total']
         return val or Decimal('0.00')
+
+    @property
+    def effective_company_account(self):
+        """
+        Resolves the firm/company account for this trip:
+        explicitly assigned trip.company_account first, falling back to vehicle.company_account.
+        """
+        if self.company_account_id:
+            return self.company_account
+        if self.vehicle_id and getattr(self.vehicle, 'company_account_id', None):
+            return self.vehicle.company_account
+        return None
+
+    @property
+    def active_lorry_receipt(self):
+        """Returns the active LorryReceipt slip generated for this trip, if any."""
+        if not self.pk:
+            return None
+        if hasattr(self, '_prefetched_objects_cache') and 'lorry_receipts' in self._prefetched_objects_cache:
+            active = [lr for lr in self.lorry_receipts.all() if lr.status == 'active']
+            if active:
+                active.sort(key=lambda x: x.created_at, reverse=True)
+                return active[0]
+            return None
+        return self.lorry_receipts.filter(status='active').order_by('-created_at').first()
+
+    @property
+    def is_other_transporter_lr(self):
+        """Returns True if this trip runs on another transporter's LR receipt."""
+        return self.lr_source == self.LR_SOURCE_OTHER
 
     @property
     def net_trip_profit(self):

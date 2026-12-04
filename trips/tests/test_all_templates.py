@@ -22,7 +22,8 @@ from ledger.models import (
     TollRecharge,
     TransactionCategory,
 )
-from trips.models import Route, Trip
+from trips.models import LorryReceipt, Route, Trip
+from trips.services import LorryReceiptService
 
 
 @tag('slow', 'templates')
@@ -140,6 +141,39 @@ class AllTemplatesTest(TestCase):
             party=cls.debtor_party,
             route=cls.route,
             weight=Decimal('25.50'),
+            rate_per_ton=Decimal('1000.00'),
+            created_by=cls.superuser,
+        )
+        cls.lr_source_trip = Trip.objects.create(
+            revenue_type=Trip.REVENUE_FIXED,
+            driver=cls.driver,
+            vehicle=cls.vehicle,
+            date=date.today(),
+            party=cls.debtor_party,
+            route=cls.route,
+            weight=Decimal('15.00'),
+            rate_per_ton=Decimal('1000.00'),
+            created_by=cls.superuser,
+        )
+        cls.lorry_receipt = LorryReceiptService.create_from_trip(
+            trip=cls.lr_source_trip,
+            company_account=cls.company_account,
+            user=cls.superuser,
+            slip_data={
+                'billed_to': LorryReceipt.BILLED_CONSIGNOR,
+                'consignor_party': cls.debtor_party,
+                'consignee_is_manual': True,
+                'consignee_name': 'Template Test Consignee',
+            },
+        )
+        cls.lr_pending_trip = Trip.objects.create(
+            revenue_type=Trip.REVENUE_FIXED,
+            driver=cls.driver,
+            vehicle=cls.vehicle,
+            date=date.today(),
+            party=cls.debtor_party,
+            route=cls.route,
+            weight=Decimal('12.00'),
             rate_per_ton=Decimal('1000.00'),
             created_by=cls.superuser,
         )
@@ -294,6 +328,12 @@ class AllTemplatesTest(TestCase):
             ('trip-update', {'pk': self.trip.pk}),
             ('trip-delete', {'pk': self.trip.pk}),
             ('trip-export-excel', {}),
+            ('lorry-receipt-list', {}),
+            ('lorry-receipt-create-from-trip', {'trip_pk': self.lr_pending_trip.pk}),
+            ('lorry-receipt-detail', {'pk': self.lorry_receipt.pk}),
+            ('lorry-receipt-update', {'pk': self.lorry_receipt.pk}),
+            ('lorry-receipt-print', {'pk': self.lorry_receipt.pk}),
+            ('lorry-receipt-shared', {'token': self.lorry_receipt.share_token}),
             ('route-list', {}),
             ('route-create', {}),
             ('routes-dashboard', {}),
@@ -544,6 +584,12 @@ class AllTemplatesTest(TestCase):
             reverse('trip-update', kwargs={'pk': self.trip.pk}),
             reverse('trip-delete', kwargs={'pk': self.trip.pk}),
             reverse('trip-export-excel'),
+            reverse('lorry-receipt-list'),
+            reverse('lorry-receipt-create-from-trip', kwargs={'trip_pk': self.lr_pending_trip.pk}),
+            reverse('lorry-receipt-detail', kwargs={'pk': self.lorry_receipt.pk}),
+            reverse('lorry-receipt-update', kwargs={'pk': self.lorry_receipt.pk}),
+            reverse('lorry-receipt-print', kwargs={'pk': self.lorry_receipt.pk}),
+            reverse('lorry-receipt-shared', kwargs={'token': self.lorry_receipt.share_token}),
             reverse('route-list'),
             reverse('route-create'),
             reverse('routes-dashboard'),

@@ -2,7 +2,7 @@
 Admin configuration for Trips app
 """
 from django.contrib import admin
-from .models import Trip, Route
+from .models import Trip, Route, LorryReceipt, LRNumberRegistry
 
 @admin.register(Route)
 class RouteAdmin(admin.ModelAdmin):
@@ -65,3 +65,18 @@ class TripAdmin(admin.ModelAdmin):
         if not change:
             obj.created_by = request.user
         super().save_model(request, obj, form, change)
+
+
+@admin.register(LorryReceipt)
+class LorryReceiptAdmin(admin.ModelAdmin):
+    list_display = ['lr_number', 'company_account', 'trip_date', 'vehicle_number', 'billed_to', 'billed_party', 'status']
+    list_filter = ['company_account', 'status', 'billed_to', 'trip_date']
+    search_fields = ['lr_number', 'vehicle_number', 'consignor_name', 'consignee_name']
+    readonly_fields = ['lr_number', 'lr_seq_no', 'created_at', 'updated_at']
+
+
+@admin.register(LRNumberRegistry)
+class LRNumberRegistryAdmin(admin.ModelAdmin):
+    list_display = ['company_account', 'lr_number', 'lr_seq_no', 'is_manual', 'issued_at']
+    list_filter = ['company_account', 'is_manual']
+    search_fields = ['lr_number']
