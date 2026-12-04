@@ -269,6 +269,8 @@ class LorryReceiptService:
         from_location = (data.get('from_location') if data.get('from_location') is not None else trip.pickup_location) or ''
         to_location = (data.get('to_location') if data.get('to_location') is not None else trip.delivery_location) or ''
         weight = data['weight'] if 'weight' in data and data.get('weight') is not None else trip.weight
+        rate = data['rate'] if 'rate' in data and data.get('rate') is not None else trip.rate_per_ton
+        gst_type = data.get('gst_type') or trip.gst_type or LorryReceipt.GST_TYPE_NONE
         freight_amount = data.get('freight_amount')
         if freight_amount is None and data.get('use_trip_revenue', False):
             freight_amount = trip.revenue
@@ -328,6 +330,8 @@ class LorryReceiptService:
                 material_description=(data.get('material_description') or '').strip(),
                 packages_count=(data.get('packages_count') or '').strip(),
                 weight=weight,
+                rate=rate,
+                gst_type=gst_type,
                 freight_basis=data.get('freight_basis') or LorryReceipt.FREIGHT_TBB,
                 freight_amount=freight_amount,
                 show_freight_on_slip=bool(data.get('show_freight_on_slip', False)),
@@ -399,6 +403,10 @@ class LorryReceiptService:
             lr.material_description = (data.get('material_description') or '').strip()
             lr.packages_count = (data.get('packages_count') or '').strip()
             lr.weight = data.get('weight')
+            if 'rate' in data:
+                lr.rate = data.get('rate')
+            if data.get('gst_type'):
+                lr.gst_type = data.get('gst_type')
             lr.freight_basis = data.get('freight_basis') or lr.freight_basis
             lr.freight_amount = data.get('freight_amount')
             lr.show_freight_on_slip = bool(data.get('show_freight_on_slip', False))

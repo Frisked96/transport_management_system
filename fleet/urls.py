@@ -12,7 +12,6 @@ urlpatterns = [
     path('vehicle/<int:pk>/update/', views.VehicleUpdateView.as_view(), name='vehicle-update'),
     path('vehicle/<int:pk>/delete/', views.VehicleDeleteView.as_view(), name='vehicle-delete'),
     path('vehicle/bulk-update/', views.vehicle_bulk_update, name='vehicle-bulk-update'),
-    path('ajax/check-registration/', views.check_vehicle_registration, name='vehicle-check-registration'),
     
     # Maintenance Record URLs
     path('maintenance/', views.MaintenanceListView.as_view(), name='maintenance-list'),

@@ -6,14 +6,13 @@ from django.views.generic import ListView, DetailView, CreateView, UpdateView, D
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
 from django.contrib.auth.decorators import login_required, permission_required
 from django.shortcuts import get_object_or_404, redirect
-from django.urls import reverse, reverse_lazy
-from django.http import JsonResponse
+from django.urls import reverse_lazy
 from django.contrib import messages
 from django.db.models import Q, Count, Sum
 from django.core.paginator import Paginator
 
 from ledger.models import Party, CompanyAccount
-from fleet.models import Vehicle, normalize_registration_plate
+from fleet.models import Vehicle
 from fleet.forms import VehicleForm
 from .mixins import BaseFleetPermissionMixin
 
@@ -244,30 +243,3 @@ class VehicleDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView)
     def delete(self, request, *args, **kwargs):
         messages.success(self.request, 'Vehicle deleted successfully!')
         return super().delete(request, *args, **kwargs)
-
-
-@login_required
-def check_vehicle_registration(request):
-    """AJAX endpoint checking whether a normalized registration plate already exists."""
-    plate = request.GET.get('registration_plate', '')
-    exclude_pk = request.GET.get('exclude_pk')
-    norm = normalize_registration_plate(plate)
-
-    if not norm:
-        return JsonResponse({'exists': False, 'normalized': ''})
-
-    qs = Vehicle.objects.filter(registration_plate_normalized=norm)
-    if exclude_pk and str(exclude_pk).isdigit():
-        qs = qs.exclude(pk=int(exclude_pk))
-
-    existing = qs.first()
-    if existing:
-        return JsonResponse({
-            'exists': True,
-            'normalized': norm,
-            'existing_id': existing.pk,
-            'existing_plate': existing.registration_plate,
-            'existing_url': reverse('vehicle-detail', kwargs={'pk': existing.pk}),
-        })
-
-    return JsonResponse({'exists': False, 'normalized': norm})

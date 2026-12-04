@@ -552,21 +552,31 @@ class LorryReceiptViewAndPermissionTests(TestCase):
         )
         self.assertContains(print_resp, 'id="lr-terms-sheet"')
         self.assertContains(print_resp, 'Clause A: Goods carried at owner risk.')
+        self.assertContains(print_resp, 'Rate')
+        self.assertContains(print_resp, '5,000.00')
+        self.assertContains(print_resp, 'Yes (GST 18%)')
         self.assertNotContains(print_resp, 'Trip Ref:')
         self.assertNotContains(print_resp, 'Status:')
 
-        # Edit billed_to -> consignee via POST
+        # Edit billed_to -> consignee, rate, and gst_type -> NONE via POST
         upd_resp = self.client.post(reverse('lorry-receipt-update', args=[lr.pk]), {
             'trip_date': '2026-12-04',
             'vehicle_number': 'RJ14VT0001',
             'billed_to': 'consignee',
             'consignor_party': self.consignor.pk,
             'consignee_party': self.consignee.pk,
+            'rate': '1250.00',
+            'gst_type': 'NONE',
             'freight_basis': 'to_pay',
         })
         self.assertRedirects(upd_resp, reverse('lorry-receipt-detail', args=[lr.pk]))
         lr.refresh_from_db()
         self.assertEqual(lr.billed_party, self.consignee)
+        self.assertEqual(lr.rate, Decimal('1250.00'))
+        self.assertEqual(lr.gst_type, 'NONE')
+        print_resp_after = self.client.get(reverse('lorry-receipt-print', args=[lr.pk]))
+        self.assertContains(print_resp_after, '1,250.00')
+        self.assertContains(print_resp_after, 'No (Non-GST)')
 
         # Public signed share link works without login; invalid token returns 404
         self.client.logout()

@@ -35,6 +35,15 @@ class LorryReceipt(models.Model):
         (FREIGHT_PAID, 'Paid'),
     ]
 
+    GST_TYPE_GST = 'GST'
+    GST_TYPE_IGST = 'IGST'
+    GST_TYPE_NONE = 'NONE'
+    GST_TYPE_CHOICES = [
+        (GST_TYPE_GST, 'GST (18%)'),
+        (GST_TYPE_IGST, 'IGST (18%)'),
+        (GST_TYPE_NONE, 'Non-GST'),
+    ]
+
     # Core Relationships
     trip = models.ForeignKey(
         'trips.Trip',
@@ -174,6 +183,20 @@ class LorryReceipt(models.Model):
         blank=True,
         verbose_name='Weight (MT)'
     )
+    rate = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        verbose_name='Rate (₹)'
+    )
+    gst_type = models.CharField(
+        max_length=10,
+        choices=GST_TYPE_CHOICES,
+        blank=True,
+        default='',
+        verbose_name='GST Applicable'
+    )
     freight_basis = models.CharField(
         max_length=20,
         choices=FREIGHT_BASIS_CHOICES,
@@ -269,6 +292,37 @@ class LorryReceipt(models.Model):
         if self.company_account_id and self.company_account.lr_terms_and_conditions:
             return self.company_account.lr_terms_and_conditions.strip()
         return ''
+
+    @property
+    def effective_rate(self):
+        """Return snapshotted rate, falling back to linked Trip rate_per_ton."""
+        if self.rate is not None:
+            return self.rate
+        if self.trip_id:
+            return self.trip.rate_per_ton
+        return None
+
+    @property
+    def effective_gst_type(self):
+        """Return snapshotted GST type, falling back to linked Trip gst_type."""
+        if self.gst_type:
+            return self.gst_type
+        if self.trip_id:
+            return self.trip.gst_type or self.GST_TYPE_NONE
+        return self.GST_TYPE_NONE
+
+    @property
+    def has_gst(self):
+        return self.effective_gst_type in (self.GST_TYPE_GST, self.GST_TYPE_IGST)
+
+    @property
+    def gst_display_label(self):
+        gt = self.effective_gst_type
+        if gt == self.GST_TYPE_GST:
+            return 'Yes (GST 18%)'
+        if gt == self.GST_TYPE_IGST:
+            return 'Yes (IGST 18%)'
+        return 'No (Non-GST)'
 
     def _populate_firm_snapshot(self):
         """Snapshot issuer details from company_account if not already populated."""

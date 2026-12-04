@@ -99,10 +99,12 @@
     <table class="invoice-table" style="border-top: none;">
         <thead>
             <tr>
-                <th width="12%">Packages</th>
-                <th width="46%">Description of Goods / Material</th>
-                <th width="16%" class="text-right">Weight (MT)</th>
-                <th width="26%" class="text-right">Freight Charges</th>
+                <th width="10%">Packages</th>
+                <th width="34%">Description of Goods / Material</th>
+                <th width="13%" class="text-right">Weight (MT)</th>
+                <th width="13%" class="text-right">Rate</th>
+                <th width="12%" class="text-center">GST</th>
+                <th width="18%" class="text-right">Freight Charges</th>
             </tr>
         </thead>
         <tbody>
@@ -118,6 +120,14 @@
                 </td>
                 <td class="text-right font-bold">
                     {% if lr.weight %}{{ lr.weight|indian_comma }} MT{% else %}-{% endif %}
+                </td>
+                <td class="text-right font-bold">
+                    {% if lr.effective_rate is not None %}
+                    <span class="rupee-symbol">₹{{ lr.effective_rate|indian_comma }}</span>
+                    {% else %}-{% endif %}
+                </td>
+                <td class="text-center font-bold">
+                    {{ lr.gst_display_label }}
                 </td>
                 <td class="text-right">
                     {% if lr.show_freight_on_slip and lr.freight_amount %}

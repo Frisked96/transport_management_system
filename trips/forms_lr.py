@@ -157,6 +157,19 @@ class LorryReceiptCreateForm(_BaseLorryReceiptFormMixin, forms.Form):
         label='Weight (MT)',
         widget=forms.NumberInput(attrs={'step': '0.01'})
     )
+    rate = forms.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        required=False,
+        label='Rate (₹)',
+        widget=forms.NumberInput(attrs={'step': '0.01'})
+    )
+    gst_type = forms.ChoiceField(
+        choices=LorryReceipt.GST_TYPE_CHOICES,
+        initial=LorryReceipt.GST_TYPE_NONE,
+        required=False,
+        label='GST Applicable'
+    )
     freight_basis = forms.ChoiceField(
         choices=LorryReceipt.FREIGHT_BASIS_CHOICES,
         initial=LorryReceipt.FREIGHT_TBB,
@@ -212,6 +225,8 @@ class LorryReceiptCreateForm(_BaseLorryReceiptFormMixin, forms.Form):
                     self.fields['driver_name'].initial = str(trip.driver)
                     self.fields['driver_phone'].initial = trip.driver.phone_number or ''
                 self.fields['weight'].initial = trip.weight
+                self.fields['rate'].initial = trip.rate_per_ton
+                self.fields['gst_type'].initial = trip.gst_type or LorryReceipt.GST_TYPE_NONE
                 self.fields['freight_amount'].initial = trip.revenue
                 self.fields['remarks'].initial = trip.notes
 
@@ -269,6 +284,8 @@ class LorryReceiptUpdateForm(_BaseLorryReceiptFormMixin, forms.ModelForm):
             'material_description',
             'packages_count',
             'weight',
+            'rate',
+            'gst_type',
             'freight_basis',
             'freight_amount',
             'show_freight_on_slip',
@@ -282,6 +299,7 @@ class LorryReceiptUpdateForm(_BaseLorryReceiptFormMixin, forms.ModelForm):
             'consignee_address': forms.Textarea(attrs={'rows': 2}),
             'remarks': forms.Textarea(attrs={'rows': 2}),
             'weight': forms.NumberInput(attrs={'step': '0.01'}),
+            'rate': forms.NumberInput(attrs={'step': '0.01'}),
             'freight_amount': forms.NumberInput(attrs={'step': '0.01'}),
         }
 

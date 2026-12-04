@@ -1,23 +1,11 @@
 """
 Vehicle model for Fleet application
 """
-import re
 from django.db import models
-from django.core.exceptions import ValidationError
 from django.utils import timezone
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 from django.contrib.auth.models import User
-
-
-def normalize_registration_plate(plate):
-    """Return alphanumeric-only uppercase representation of a registration plate."""
-    return re.sub(r'[^A-Z0-9]', '', (plate or '').strip().upper())
-
-
-def format_registration_plate(plate):
-    """Trim, collapse extra internal spaces, and uppercase a registration plate."""
-    return ' '.join((plate or '').strip().upper().split())
 
 
 class Vehicle(models.Model):
@@ -50,14 +38,6 @@ class Vehicle(models.Model):
         max_length=20,
         unique=True,
         verbose_name='Registration Plate'
-    )
-    registration_plate_normalized = models.CharField(
-        max_length=20,
-        unique=True,
-        editable=False,
-        db_index=True,
-        default='',
-        verbose_name='Normalized Registration Plate'
     )
     
     # Make and model
@@ -158,33 +138,7 @@ class Vehicle(models.Model):
         verbose_name_plural = 'Vehicles'
         ordering = ['-registration_plate'] # Or -id/created_at if you want newest added. Registration plate descending might put newer ones on top if they follow a pattern. Let's use -id.
     
-    def clean(self):
-        super().clean()
-        self.registration_plate = format_registration_plate(self.registration_plate)
-        norm = normalize_registration_plate(self.registration_plate)
-        if not norm:
-            raise ValidationError({'registration_plate': 'Please enter a valid vehicle registration number.'})
-        self.registration_plate_normalized = norm
-        existing = Vehicle.objects.filter(registration_plate_normalized=norm).exclude(pk=self.pk).first()
-        if existing:
-            raise ValidationError({
-                'registration_plate': f"A vehicle with registration number '{existing.registration_plate}' already exists."
-            })
-
     def save(self, *args, **kwargs):
-        self.registration_plate = format_registration_plate(self.registration_plate)
-        self.registration_plate_normalized = normalize_registration_plate(self.registration_plate)
-        if not self.registration_plate_normalized:
-            raise ValidationError({'registration_plate': 'Please enter a valid vehicle registration number.'})
-
-        existing = Vehicle.objects.filter(
-            registration_plate_normalized=self.registration_plate_normalized
-        ).exclude(pk=self.pk).first()
-        if existing:
-            raise ValidationError({
-                'registration_plate': f"A vehicle with registration number '{existing.registration_plate}' already exists."
-            })
-
         if self.ownership == self.OWNERSHIP_ATTACHED:
             self.company_account = None
         elif self.ownership == self.OWNERSHIP_OWNED:

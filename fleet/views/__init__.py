@@ -10,7 +10,6 @@ from .vehicles import (
     VehicleUpdateView,
     vehicle_bulk_update,
     VehicleDeleteView,
-    check_vehicle_registration,
 )
 from .maintenance import (
     MaintenanceListView,
@@ -44,7 +43,6 @@ __all__ = [
     'VehicleUpdateView',
     'vehicle_bulk_update',
     'VehicleDeleteView',
-    'check_vehicle_registration',
     'MaintenanceListView',
     'MaintenanceRecordCreateView',
     'MaintenanceRecordUpdateView',
