@@ -34,10 +34,12 @@ class LorryReceiptCoreTests(TestCase):
             address='100 Alpha Road',
             phone_number='9876543210',
             gstin='08AAAAA0000A1Z5',
+            pan='AAAAA0000A',
             authorized_signatory='Alpha Manager',
             lr_prefix='LR/{YYYY}/',
             lr_padding=4,
             lr_sequence_start=1,
+            lr_terms_and_conditions='1. Delivery at destination.\n2. Claims within 7 days.',
         )
         self.firm_b = CompanyAccount.objects.create(
             name='Firm Beta Logistics',
@@ -97,37 +99,53 @@ class LorryReceiptCoreTests(TestCase):
         )
 
     def test_mandatory_trip_date_and_vehicle_number(self):
-        """trip_date and vehicle_number are mandatory on LorryReceipt and forms."""
+        """trip_date and vehicle_number are mandatory and locked to the attached Trip."""
         trip = self._make_trip()
 
-        with self.assertRaises(ValidationError):
-            LorryReceiptService.create_from_trip(
-                trip=trip,
-                company_account=self.firm_a,
-                slip_data={
-                    'trip_date': date(2026, 12, 4),
-                    'vehicle_number': '   ',
-                    'billed_to': LorryReceipt.BILLED_CONSIGNOR,
-                    'consignor_party': self.party_consignor,
-                    'consignee_party': self.party_consignee,
-                },
-            )
-
+        # Disabled on form and ignores tampered POST values in favor of Trip's date & vehicle
         form = LorryReceiptCreateForm(
             data={
                 'company_account': self.firm_a.pk,
                 'number_mode': 'auto',
-                'trip_date': '',
-                'vehicle_number': '',
+                'trip_date': '2099-01-01',
+                'vehicle_number': 'TAMPERED-999',
                 'billed_to': LorryReceipt.BILLED_CONSIGNOR,
                 'consignor_party': self.party_consignor.pk,
                 'consignee_party': self.party_consignee.pk,
             },
             trip=trip,
         )
-        self.assertFalse(form.is_valid())
-        self.assertIn('trip_date', form.errors)
-        self.assertIn('vehicle_number', form.errors)
+        self.assertTrue(form.fields['trip_date'].disabled)
+        self.assertTrue(form.fields['vehicle_number'].disabled)
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data['trip_date'], trip.date)
+        self.assertEqual(form.cleaned_data['vehicle_number'], 'RJ14GA1111')
+
+        # Missing trip date / blank vehicle plate on trip is rejected
+        trip.date = None
+        with self.assertRaises(ValidationError):
+            LorryReceiptService.create_from_trip(
+                trip=trip,
+                company_account=self.firm_a,
+                slip_data={
+                    'billed_to': LorryReceipt.BILLED_CONSIGNOR,
+                    'consignor_party': self.party_consignor,
+                    'consignee_party': self.party_consignee,
+                },
+            )
+
+        trip.date = date(2026, 12, 4)
+        trip.vehicle.registration_plate = '   '
+        with self.assertRaises(ValidationError):
+            LorryReceiptService.create_from_trip(
+                trip=trip,
+                company_account=self.firm_a,
+                slip_data={
+                    'billed_to': LorryReceipt.BILLED_CONSIGNOR,
+                    'consignor_party': self.party_consignor,
+                    'consignee_party': self.party_consignee,
+                },
+            )
 
     def test_snapshot_integrity_across_firm_vehicle_and_party_edits(self):
         """Issued LR slips preserve historical firm, vehicle, and party snapshots."""
@@ -145,12 +163,16 @@ class LorryReceiptCoreTests(TestCase):
         )
         self.assertEqual(lr.lr_number, 'LR/2026/0001')
         self.assertEqual(lr.issuer_name, 'Firm Alpha Transport')
+        self.assertEqual(lr.issuer_pan, 'AAAAA0000A')
+        self.assertEqual(lr.issuer_terms_and_conditions, '1. Delivery at destination.\n2. Claims within 7 days.')
         self.assertEqual(lr.vehicle_number, 'RJ14GA1111')
         self.assertEqual(lr.consignor_name, 'Alpha Industries')
         self.assertEqual(lr.consignee_name, 'Omega Constructions')
 
         # Mutate underlying records afterward
         self.firm_a.name = 'Renamed Alpha Corp'
+        self.firm_a.pan = 'ZZZZZ9999Z'
+        self.firm_a.lr_terms_and_conditions = 'Changed Terms'
         self.firm_a.save()
         self.vehicle_owned.registration_plate = 'RJ14XX9999'
         self.vehicle_owned.save()
@@ -159,6 +181,8 @@ class LorryReceiptCoreTests(TestCase):
 
         lr.refresh_from_db()
         self.assertEqual(lr.issuer_name, 'Firm Alpha Transport')
+        self.assertEqual(lr.issuer_pan, 'AAAAA0000A')
+        self.assertEqual(lr.issuer_terms_and_conditions, '1. Delivery at destination.\n2. Claims within 7 days.')
         self.assertEqual(lr.vehicle_number, 'RJ14GA1111')
         self.assertEqual(lr.consignor_name, 'Alpha Industries')
 
@@ -434,7 +458,13 @@ class LorryReceiptCoreTests(TestCase):
 
 class LorryReceiptViewAndPermissionTests(TestCase):
     def setUp(self):
-        self.firm = CompanyAccount.objects.create(name='View Test Firm', lr_prefix='VT-', lr_padding=3)
+        self.firm = CompanyAccount.objects.create(
+            name='View Test Firm',
+            pan='VTFIR1234K',
+            lr_prefix='VT-',
+            lr_padding=3,
+            lr_terms_and_conditions='Clause A: Goods carried at owner risk.\nClause B: Dispute subject to Nagpur jurisdiction.',
+        )
         self.vehicle = Vehicle.objects.create(
             registration_plate='RJ14VT0001',
             make_model='BharatBenz',
@@ -501,11 +531,29 @@ class LorryReceiptViewAndPermissionTests(TestCase):
 
         # List, Detail, Update, Print, Share
         self.assertEqual(self.client.get(reverse('lorry-receipt-list')).status_code, 200)
-        self.assertEqual(self.client.get(reverse('lorry-receipt-detail', args=[lr.pk])).status_code, 200)
+        detail_resp = self.client.get(reverse('lorry-receipt-detail', args=[lr.pk]))
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertContains(detail_resp, 'BILLED PARTY')
+
         print_resp = self.client.get(reverse('lorry-receipt-print', args=[lr.pk]))
         self.assertEqual(print_resp.status_code, 200)
+        self.assertContains(print_resp, 'Lorry Receipt')
+        self.assertContains(print_resp, 'LR Date:')
+        self.assertNotContains(print_resp, 'Trip Date:')
+        self.assertNotContains(print_resp, 'BILLED PARTY')
         self.assertContains(print_resp, 'VT-001')
         self.assertContains(print_resp, 'RJ14VT0001')
+        self.assertContains(print_resp, 'VTFIR1234K')
+        self.assertContains(print_resp, 'Subject to Nagpur jurisdiction only.')
+        self.assertContains(print_resp, 'Shortage allowed 1.5%.')
+        self.assertContains(
+            print_resp,
+            'We have carefully read the terms and conditions on the back hereof and we undertake to abide by the said terms and conditions.',
+        )
+        self.assertContains(print_resp, 'id="lr-terms-sheet"')
+        self.assertContains(print_resp, 'Clause A: Goods carried at owner risk.')
+        self.assertNotContains(print_resp, 'Trip Ref:')
+        self.assertNotContains(print_resp, 'Status:')
 
         # Edit billed_to -> consignee via POST
         upd_resp = self.client.post(reverse('lorry-receipt-update', args=[lr.pk]), {

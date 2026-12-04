@@ -21,11 +21,12 @@ class CompanyAccountForm(forms.ModelForm):
             'name', 'address', 'phone_number', 'gstin', 'pan',
             'bank_name', 'bank_branch', 'account_number', 'ifsc_code', 'account_holder_name',
             'authorized_signatory', 'invoice_prefix', 'cn_prefix', 'dn_prefix', 'invoice_suffix', 'invoice_padding', 'invoice_sequence_start',
-            'lr_prefix', 'lr_suffix', 'lr_padding', 'lr_sequence_start',
+            'lr_prefix', 'lr_suffix', 'lr_padding', 'lr_sequence_start', 'lr_terms_and_conditions',
             'opening_balance', 'description'
         ]
         
         widgets = {
             'address': forms.Textarea(attrs={'rows': 2}),
             'description': forms.Textarea(attrs={'rows': 2}),
+            'lr_terms_and_conditions': forms.Textarea(attrs={'rows': 6, 'placeholder': 'Enter terms & conditions to print on Page 2 of LR slips for this firm...'}),
         }

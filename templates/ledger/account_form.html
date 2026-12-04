@@ -19,7 +19,7 @@
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
                 {% for field in form %}
-                <div class="{% if field.name == 'address' or field.name == 'description' %}md:col-span-2{% endif %} flex flex-col">
+                <div class="{% if field.name == 'address' or field.name == 'description' or field.name == 'lr_terms_and_conditions' %}md:col-span-2{% endif %} flex flex-col">
                     <label for="{{ field.id_for_label }}" class="block text-sm font-semibold text-slate-700 mb-1 uppercase tracking-wider">
                         {{ field.label }}
                     </label>

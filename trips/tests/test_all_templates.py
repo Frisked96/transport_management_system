@@ -74,6 +74,8 @@ class AllTemplatesTest(TestCase):
             bank_name='HDFC Bank',
             ifsc_code='HDFC0001234',
             gstin='27ABCDE1234F1Z5',
+            pan='ABCDE1234F',
+            lr_terms_and_conditions='1. Subject to Nagpur jurisdiction.\n2. Shortage allowed 1.5%.',
             opening_balance=Decimal('100000.00'),
         )
 

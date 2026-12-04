@@ -90,12 +90,12 @@
                 {% endif %}
 
                 <div class="md:col-span-6">
-                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Trip Date <span class="text-rose-500">*</span></label>
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">LR Date <span class="text-rose-500">*</span> <span class="text-slate-400 font-normal normal-case">(From Trip)</span></label>
                     {{ form.trip_date }}
                     {% if form.trip_date.errors %}<p class="text-rose-600 text-xs mt-1 font-bold">{{ form.trip_date.errors.0 }}</p>{% endif %}
                 </div>
                 <div class="md:col-span-6">
-                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Vehicle Number <span class="text-rose-500">*</span></label>
+                    <label class="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Vehicle Number <span class="text-rose-500">*</span> <span class="text-slate-400 font-normal normal-case">(From Trip)</span></label>
                     {{ form.vehicle_number }}
                     {% if form.vehicle_number.errors %}<p class="text-rose-600 text-xs mt-1 font-bold">{{ form.vehicle_number.errors.0 }}</p>{% endif %}
                 </div>

@@ -62,6 +62,12 @@ class CompanyAccount(models.Model):
         verbose_name="Last Auto LR Sequence",
         help_text="Monotonic counter of the highest continuous auto-issued LR sequence number."
     )
+    lr_terms_and_conditions = models.TextField(
+        blank=True,
+        default="",
+        verbose_name="LR Terms & Conditions",
+        help_text="Terms and conditions printed on the back / second page of LR slips for this firm."
+    )
 
     # Denormalized Balance Fields
     current_balance_cached = models.DecimalField(

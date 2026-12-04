@@ -8,7 +8,7 @@
     {% endif %}
 
     <div class="header-title">
-        Consignment Note / Lorry Receipt (LR)
+        Lorry Receipt
     </div>
 
     <!-- Firm Header Snapshot -->
@@ -22,21 +22,18 @@
                 {% if lr.issuer_address %}
                 <div style="font-size: 10px;">{{ lr.issuer_address|linebreaksbr }}</div>
                 {% endif %}
-                <div style="margin-top: 5px; font-weight: bold; font-size: 10px;">
-                    {% if lr.issuer_gstin %}GSTIN: {{ lr.issuer_gstin }}{% endif %}
-                    {% if lr.issuer_gstin and lr.issuer_phone %} | {% endif %}
-                    {% if lr.issuer_phone %}Mobile: {{ lr.issuer_phone }}{% endif %}
-                    {% if lr.issuer_pan %} | PAN: {{ lr.issuer_pan }}{% endif %}
+                <div style="margin-top: 5px; font-weight: bold; font-size: 10px; display: flex; flex-wrap: wrap; gap: 12px;">
+                    {% if lr.issuer_gstin %}<span>GSTIN: {{ lr.issuer_gstin }}</span>{% endif %}
+                    {% if lr.effective_pan %}<span>PAN: {{ lr.effective_pan }}</span>{% endif %}
+                    {% if lr.issuer_phone %}<span>Mobile: {{ lr.issuer_phone }}</span>{% endif %}
                 </div>
             </td>
             <td width="34%" style="padding: 0; border-top: none; background-color: #f8fafc;">
                 <div class="section-header">LR Details</div>
-                <div style="padding: 8px 10px; line-height: 1.55;">
+                <div style="padding: 8px 10px; line-height: 1.65;">
                     LR No: <strong style="font-size: 13px;">{{ lr.lr_number }}</strong><br>
-                    Trip Date: <strong>{{ lr.trip_date|date:"d-m-Y" }}</strong><br>
-                    Vehicle No: <strong style="text-transform: uppercase;">{{ lr.vehicle_number }}</strong><br>
-                    {% if lr.trip %}Trip Ref: <strong>{{ lr.trip.trip_number }}</strong><br>{% endif %}
-                    Status: <strong style="text-transform: uppercase; {% if lr.is_cancelled %}color: #dc2626;{% else %}color: #059669;{% endif %}">{{ lr.get_status_display }}</strong>
+                    LR Date: <strong>{{ lr.trip_date|date:"d-m-Y" }}</strong><br>
+                    Vehicle No: <strong style="text-transform: uppercase;">{{ lr.vehicle_number }}</strong>
                 </div>
             </td>
         </tr>
@@ -48,8 +45,8 @@
             <td width="50%" style="padding: 0; border-top: none;">
                 <div class="section-header" style="display: flex; justify-content: space-between; align-items: center;">
                     <span>Consignor (Sender)</span>
-                    {% if lr.billed_to == 'consignor' %}
-                    <span style="background: #0f172a; color: #fff; padding: 1px 6px; border-radius: 3px; font-size: 8px;">BILLED PARTY</span>
+                    {% if show_billed_badge and lr.billed_to == 'consignor' %}
+                    <span class="d-print-none" style="background: #0f172a; color: #fff; padding: 1px 6px; border-radius: 3px; font-size: 8px;">BILLED PARTY</span>
                     {% endif %}
                 </div>
                 <div style="padding: 10px; line-height: 1.5; min-height: 68px;">
@@ -61,8 +58,8 @@
             <td width="50%" style="padding: 0; border-top: none;">
                 <div class="section-header" style="display: flex; justify-content: space-between; align-items: center;">
                     <span>Consignee (Receiver)</span>
-                    {% if lr.billed_to == 'consignee' %}
-                    <span style="background: #0f172a; color: #fff; padding: 1px 6px; border-radius: 3px; font-size: 8px;">BILLED PARTY</span>
+                    {% if show_billed_badge and lr.billed_to == 'consignee' %}
+                    <span class="d-print-none" style="background: #0f172a; color: #fff; padding: 1px 6px; border-radius: 3px; font-size: 8px;">BILLED PARTY</span>
                     {% endif %}
                 </div>
                 <div style="padding: 10px; line-height: 1.5; min-height: 68px;">
@@ -134,11 +131,16 @@
         </tbody>
     </table>
 
-    <!-- Terms & Signatures -->
-    <div class="terms-bar" style="border-top: none;">
-        <strong>Conditions of Carriage:</strong> Goods booked at owner's risk. Subject to local jurisdiction only. Please verify weight and condition upon delivery.
+    <!-- Conditions, Shortage Allowance & Declaration -->
+    <div class="terms-bar" style="border-top: none; font-style: normal; color: #1e293b; line-height: 1.55;">
+        <div>
+            <strong>Conditions of Carriage:</strong> Goods booked at owner's risk. <strong>Subject to Nagpur jurisdiction only.</strong> <strong>Shortage allowed 1.5%.</strong>
+        </div>
+        <div style="margin-top: 4px; font-weight: 600;">
+            "We have carefully read the terms and conditions on the back hereof and we undertake to abide by the said terms and conditions."
+        </div>
         {% if lr.is_cancelled and lr.cancellation_reason %}
-        <br><strong style="color: #dc2626;">Cancellation Reason:</strong> {{ lr.cancellation_reason }}
+        <div style="margin-top: 4px; color: #dc2626;"><strong>Cancellation Reason:</strong> {{ lr.cancellation_reason }}</div>
         {% endif %}
     </div>
 

@@ -20,7 +20,8 @@ class _BaseLorryReceiptFormMixin:
         for name, field in self.fields.items():
             if isinstance(field.widget, (forms.CheckboxInput, forms.RadioSelect)):
                 continue
-            field.widget.attrs.update({'class': TAILWIND_INPUT_CLASS})
+            extra = " bg-slate-100 text-slate-600 cursor-not-allowed" if field.disabled else ""
+            field.widget.attrs.update({'class': TAILWIND_INPUT_CLASS + extra})
 
     def _validate_consignor_consignee(self, cleaned_data):
         billed_to = cleaned_data.get('billed_to') or LorryReceipt.BILLED_CONSIGNOR
@@ -90,7 +91,7 @@ class LorryReceiptCreateForm(_BaseLorryReceiptFormMixin, forms.Form):
 
     trip_date = forms.DateField(
         required=True,
-        label='Trip Date',
+        label='LR Date',
         widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'})
     )
     vehicle_number = forms.CharField(
@@ -191,26 +192,32 @@ class LorryReceiptCreateForm(_BaseLorryReceiptFormMixin, forms.Form):
         self.fields['consignor_party'].queryset = parties_qs
         self.fields['consignee_party'].queryset = parties_qs
 
-        if trip and not self.is_bound:
-            effective_acc = trip.effective_company_account
-            if effective_acc:
-                self.fields['company_account'].initial = effective_acc.pk
-            elif accounts_qs.count() == 1:
-                self.fields['company_account'].initial = accounts_qs.first().pk
-
+        if trip:
             self.fields['trip_date'].initial = trip.date
             self.fields['vehicle_number'].initial = trip.vehicle.registration_plate if trip.vehicle_id else ''
-            self.fields['billed_to'].initial = LorryReceipt.BILLED_CONSIGNOR
-            if trip.party_id:
-                self.fields['consignor_party'].initial = trip.party_id
-            self.fields['from_location'].initial = trip.pickup_location
-            self.fields['to_location'].initial = trip.delivery_location
-            if trip.driver_id:
-                self.fields['driver_name'].initial = str(trip.driver)
-                self.fields['driver_phone'].initial = trip.driver.phone_number or ''
-            self.fields['weight'].initial = trip.weight
-            self.fields['freight_amount'].initial = trip.revenue
-            self.fields['remarks'].initial = trip.notes
+
+            if not self.is_bound:
+                effective_acc = trip.effective_company_account
+                if effective_acc:
+                    self.fields['company_account'].initial = effective_acc.pk
+                elif accounts_qs.count() == 1:
+                    self.fields['company_account'].initial = accounts_qs.first().pk
+
+                self.fields['billed_to'].initial = LorryReceipt.BILLED_CONSIGNOR
+                if trip.party_id:
+                    self.fields['consignor_party'].initial = trip.party_id
+                self.fields['from_location'].initial = trip.pickup_location
+                self.fields['to_location'].initial = trip.delivery_location
+                if trip.driver_id:
+                    self.fields['driver_name'].initial = str(trip.driver)
+                    self.fields['driver_phone'].initial = trip.driver.phone_number or ''
+                self.fields['weight'].initial = trip.weight
+                self.fields['freight_amount'].initial = trip.revenue
+                self.fields['remarks'].initial = trip.notes
+
+        # Attached to trip: LR Date and Vehicle Number cannot be edited on the LR form
+        self.fields['trip_date'].disabled = True
+        self.fields['vehicle_number'].disabled = True
 
         self._apply_tailwind_classes()
 
@@ -285,6 +292,9 @@ class LorryReceiptUpdateForm(_BaseLorryReceiptFormMixin, forms.ModelForm):
         self.fields['consignee_party'].queryset = parties_qs
         self.fields['trip_date'].required = True
         self.fields['vehicle_number'].required = True
+        if self.instance and self.instance.trip_id:
+            self.fields['trip_date'].disabled = True
+            self.fields['vehicle_number'].disabled = True
         self._apply_tailwind_classes()
 
     def clean_vehicle_number(self):

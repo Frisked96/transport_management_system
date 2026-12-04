@@ -110,6 +110,11 @@ class LorryReceipt(models.Model):
         blank=True,
         verbose_name='Authorized Signatory (Snapshot)'
     )
+    issuer_terms_and_conditions = models.TextField(
+        blank=True,
+        default='',
+        verbose_name='LR Terms & Conditions (Snapshot)'
+    )
 
     # Consignor, Consignee & Billed Party
     billed_to = models.CharField(
@@ -247,6 +252,24 @@ class LorryReceipt(models.Model):
         from django.core import signing
         return signing.dumps(self.pk, salt='lr-share')
 
+    @property
+    def effective_pan(self):
+        """Return snapshotted issuer PAN, falling back to CompanyAccount PAN."""
+        if self.issuer_pan:
+            return self.issuer_pan
+        if self.company_account_id:
+            return self.company_account.pan or ''
+        return ''
+
+    @property
+    def effective_terms_and_conditions(self):
+        """Return snapshotted T&C, falling back to CompanyAccount T&C if empty."""
+        if self.issuer_terms_and_conditions and self.issuer_terms_and_conditions.strip():
+            return self.issuer_terms_and_conditions.strip()
+        if self.company_account_id and self.company_account.lr_terms_and_conditions:
+            return self.company_account.lr_terms_and_conditions.strip()
+        return ''
+
     def _populate_firm_snapshot(self):
         """Snapshot issuer details from company_account if not already populated."""
         if not self.company_account_id:
@@ -264,6 +287,8 @@ class LorryReceipt(models.Model):
             self.issuer_pan = acc.pan
         if not self.issuer_authorized_signatory:
             self.issuer_authorized_signatory = acc.authorized_signatory
+        if not self.issuer_terms_and_conditions:
+            self.issuer_terms_and_conditions = acc.lr_terms_and_conditions or ''
 
     def _sync_party_snapshots(self):
         """Resolve billed_party and fill party snapshot fields when Party objects are linked."""

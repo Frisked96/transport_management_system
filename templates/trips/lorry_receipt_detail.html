@@ -90,8 +90,20 @@
 
 <!-- Embedded LR Sheet Preview -->
 <div class="bg-white border border-slate-300 rounded-lg shadow-sm p-4 sm:p-8 max-w-4xl mx-auto">
-    {% include "trips/partials/lorry_receipt_content.html" %}
+    {% include "trips/partials/lorry_receipt_content.html" with show_billed_badge=True %}
 </div>
+
+{% if lr.effective_terms_and_conditions %}
+<div class="mt-6 bg-white border border-slate-300 rounded-lg shadow-sm p-4 sm:p-8 max-w-4xl mx-auto">
+    <p class="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-3">Page 2 — Terms &amp; Conditions (Printed Along with LR)</p>
+    {% include "trips/partials/lorry_receipt_terms.html" %}
+</div>
+{% elif perms.ledger.change_companyaccount and lr.company_account %}
+<div class="mt-6 max-w-4xl mx-auto p-4 bg-amber-50 border border-amber-200 rounded-lg flex items-center justify-between text-xs text-amber-800">
+    <span><i class="fa-solid fa-circle-info mr-1.5"></i>No Terms &amp; Conditions configured yet for <strong>{{ lr.company_account.name }}</strong>. Add them to attach Page 2 automatically when printing.</span>
+    <a href="{% url 'account-update' lr.company_account.pk %}" class="px-3 py-1.5 bg-amber-600 text-white rounded font-bold hover:bg-amber-700 whitespace-nowrap ml-3">Configure T&amp;C</a>
+</div>
+{% endif %}
 {% endblock %}
 
 {% block extra_js %}

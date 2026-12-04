@@ -248,12 +248,11 @@ class LorryReceiptService:
             )
 
         data = dict(slip_data or {})
-        trip_date = data.get('trip_date') or trip.date
+        trip_date = trip.date
         if not trip_date:
             raise ValidationError({'trip_date': 'Trip date is mandatory for generating an LR slip.'})
 
-        default_vehicle_num = trip.vehicle.registration_plate if trip.vehicle_id else ''
-        vehicle_number = (data.get('vehicle_number') if data.get('vehicle_number') is not None else default_vehicle_num).strip()
+        vehicle_number = (trip.vehicle.registration_plate if trip.vehicle_id else '').strip()
         if not vehicle_number:
             raise ValidationError({'vehicle_number': 'Vehicle number is mandatory for generating an LR slip.'})
 
@@ -364,13 +363,16 @@ class LorryReceiptService:
             raise ValidationError("Cancelled LR slips cannot be edited.")
 
         data = dict(slip_data or {})
-        trip_date = data.get('trip_date')
-        if not trip_date:
-            raise ValidationError({'trip_date': 'Trip date is mandatory for an LR slip.'})
-
-        vehicle_number = (data.get('vehicle_number') or '').strip()
-        if not vehicle_number:
-            raise ValidationError({'vehicle_number': 'Vehicle number is mandatory for an LR slip.'})
+        if lorry_receipt.trip_id:
+            trip_date = lorry_receipt.trip_date
+            vehicle_number = lorry_receipt.vehicle_number
+        else:
+            trip_date = data.get('trip_date')
+            if not trip_date:
+                raise ValidationError({'trip_date': 'Trip date is mandatory for an LR slip.'})
+            vehicle_number = (data.get('vehicle_number') or '').strip()
+            if not vehicle_number:
+                raise ValidationError({'vehicle_number': 'Vehicle number is mandatory for an LR slip.'})
 
         party_payload = cls._resolve_parties_and_snapshots(data)
 

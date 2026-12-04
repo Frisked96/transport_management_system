@@ -1,0 +1,38 @@
+<div class="invoice-wrapper">
+    <div class="header-title">
+        Terms &amp; Conditions
+    </div>
+
+    <table class="invoice-table" style="border-top: none;">
+        <tr>
+            <td style="padding: 8px 10px; border-top: none;">
+                <div class="company-name" style="font-size: 14px;">{{ lr.issuer_name }}</div>
+                <div style="font-size: 9.5px; color: #334155; display: flex; flex-wrap: wrap; gap: 12px;">
+                    {% if lr.issuer_gstin %}<span>GSTIN: <strong>{{ lr.issuer_gstin }}</strong></span>{% endif %}
+                    {% if lr.effective_pan %}<span>PAN: <strong>{{ lr.effective_pan }}</strong></span>{% endif %}
+                    {% if lr.issuer_phone %}<span>Mobile: <strong>{{ lr.issuer_phone }}</strong></span>{% endif %}
+                </div>
+            </td>
+            <td width="32%" style="padding: 8px 10px; border-top: none; background-color: #f8fafc;">
+                LR No: <strong>{{ lr.lr_number }}</strong><br>
+                LR Date: <strong>{{ lr.trip_date|date:"d-m-Y" }}</strong><br>
+                Vehicle No: <strong style="text-transform: uppercase;">{{ lr.vehicle_number }}</strong>
+            </td>
+        </tr>
+    </table>
+
+    <table class="invoice-table" style="border-top: none;">
+        <tr>
+            <td style="border-top: none; padding: 14px 16px; vertical-align: top; font-size: 10.5px; line-height: 1.65; color: #1e293b;">
+                <div style="min-height: 190mm;">
+                    {{ lr.effective_terms_and_conditions|linebreaksbr }}
+                </div>
+            </td>
+        </tr>
+    </table>
+
+    <div class="terms-bar" style="border-top: none; font-style: normal; color: #1e293b; display: flex; justify-content: space-between; align-items: center;">
+        <span><strong>Subject to Nagpur jurisdiction only.</strong> &nbsp;|&nbsp; <strong>Shortage allowed 1.5%.</strong></span>
+        <span>For <strong>{{ lr.issuer_name }}</strong></span>
+    </div>
+</div>

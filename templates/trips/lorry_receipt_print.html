@@ -18,6 +18,11 @@
     <div class="page-container" id="lr-sheet">
         {% include "trips/partials/lorry_receipt_content.html" %}
     </div>
+    {% if lr.effective_terms_and_conditions %}
+    <div class="page-container page-break" id="lr-terms-sheet">
+        {% include "trips/partials/lorry_receipt_terms.html" %}
+    </div>
+    {% endif %}
 {% endblock %}
 
 {% block extra_js %}

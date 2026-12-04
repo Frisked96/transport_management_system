@@ -183,6 +183,14 @@
                                 <span class="text-slate-500">Next Seq:</span>
                                 <span class="font-medium text-slate-800">{{ account.invoice_sequence_start }}</span>
                             </div>
+                            <div class="flex justify-between text-xs pt-2 border-t border-slate-100">
+                                <span class="text-slate-500">LR Prefix:</span>
+                                <span class="font-medium text-slate-800">{{ account.lr_prefix|default:"-" }}</span>
+                            </div>
+                            <div class="flex justify-between text-xs">
+                                <span class="text-slate-500">LR Terms &amp; Conditions:</span>
+                                <span class="font-medium text-slate-800">{% if account.lr_terms_and_conditions %}Configured{% else %}Not set{% endif %}</span>
+                            </div>
                         </dd>
                     </div>
                 </dl>
