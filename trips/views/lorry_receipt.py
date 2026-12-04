@@ -3,7 +3,6 @@ Views for creating, listing, inspecting, editing, cancelling, printing,
 and sharing Lorry Receipt (LR) slips.
 """
 from datetime import datetime
-import json
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, permission_required
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
@@ -60,17 +59,17 @@ def _bind_validation_error_to_form(form, exc):
             form.add_error(None, msg)
 
 
-def _parties_json_payload():
-    """Minimal JSON payload of Party contact details for live form auto-fill."""
+def _parties_map():
+    """Minimal dictionary of Party contact details for live form auto-fill via json_script."""
     parties = Party.objects.all().order_by('name').values('id', 'name', 'address', 'gstin')
-    return json.dumps({
+    return {
         str(p['id']): {
             'name': p['name'] or '',
             'address': p['address'] or '',
             'gstin': p['gstin'] or '',
         }
         for p in parties
-    })
+    }
 
 
 class LorryReceiptListView(LoginRequiredMixin, PermissionRequiredMixin, _BaseLRPermissionMixin, ListView):
@@ -165,7 +164,7 @@ class LorryReceiptCreateFromTripView(LoginRequiredMixin, PermissionRequiredMixin
             'trip': trip,
             'is_edit': False,
             'next_lr_preview': preview.get('lr_number', ''),
-            'parties_json': _parties_json_payload(),
+            'parties_map': _parties_map(),
         })
 
     def post(self, request, trip_pk):
@@ -205,7 +204,7 @@ class LorryReceiptCreateFromTripView(LoginRequiredMixin, PermissionRequiredMixin
             'trip': trip,
             'is_edit': False,
             'next_lr_preview': preview.get('lr_number', ''),
-            'parties_json': _parties_json_payload(),
+            'parties_map': _parties_map(),
         })
 
 
@@ -238,7 +237,7 @@ class LorryReceiptUpdateView(LoginRequiredMixin, PermissionRequiredMixin, _BaseL
             'lr': lr,
             'trip': lr.trip,
             'is_edit': True,
-            'parties_json': _parties_json_payload(),
+            'parties_map': _parties_map(),
         })
 
     def post(self, request, pk):
@@ -268,7 +267,7 @@ class LorryReceiptUpdateView(LoginRequiredMixin, PermissionRequiredMixin, _BaseL
             'lr': lr,
             'trip': lr.trip,
             'is_edit': True,
-            'parties_json': _parties_json_payload(),
+            'parties_map': _parties_map(),
         })
 
 

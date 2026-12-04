@@ -271,8 +271,11 @@
 {% endblock %}
 
 {% block extra_js %}
+<div id="lr-form-config" data-next-lr-url="{% url 'get-next-lr-number' %}" class="hidden"></div>
+{{ parties_map|json_script:"parties-data" }}
 <script>
-const PARTIES_MAP = {{ parties_json|safe }};
+const PARTIES_MAP = JSON.parse(document.getElementById('parties-data').textContent) || {};
+const NEXT_LR_URL = document.getElementById('lr-form-config').dataset.nextLrUrl;
 
 $(document).ready(function() {
     $('#id_company_account, #id_consignor_party, #id_consignee_party').select2({
@@ -290,7 +293,7 @@ $(document).ready(function() {
             $preview.text('Select firm...');
             return;
         }
-        $.get("{% url 'get-next-lr-number' %}", { company_account_id: accountId, date: tripDate }, function(data) {
+        $.get(NEXT_LR_URL, { company_account_id: accountId, date: tripDate }, function(data) {
             $preview.text(data.lr_number || '-');
         });
     }
