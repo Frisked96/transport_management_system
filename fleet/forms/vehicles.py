@@ -2,7 +2,7 @@
 Vehicle form for Fleet application.
 """
 from django import forms
-from fleet.models import Vehicle
+from fleet.models import Vehicle, normalize_registration_plate, format_registration_plate
 from ledger.models import Party, CompanyAccount
 
 
@@ -60,6 +60,18 @@ class VehicleForm(forms.ModelForm):
                 }
             ),
         }
+
+    def clean_registration_plate(self):
+        plate = format_registration_plate(self.cleaned_data.get('registration_plate'))
+        norm = normalize_registration_plate(plate)
+        if not norm:
+            raise forms.ValidationError('Please enter a valid vehicle registration number.')
+        existing = Vehicle.objects.filter(registration_plate_normalized=norm).exclude(pk=self.instance.pk).first()
+        if existing:
+            raise forms.ValidationError(
+                f"A vehicle with registration number '{existing.registration_plate}' already exists."
+            )
+        return plate
 
     def clean(self):
         cleaned_data = super().clean()
