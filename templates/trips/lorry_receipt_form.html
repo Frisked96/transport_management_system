@@ -280,7 +280,7 @@
 
 {% block extra_js %}
 <script>
-const PARTIES_MAP = {{ parties_json|safe }};
+const PARTIES_MAP = JSON.parse('{{ parties_json|default:"{}"|escapejs }}');
 
 $(document).ready(function() {
     $('#id_company_account, #id_consignor_party, #id_consignee_party').select2({
