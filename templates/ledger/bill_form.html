@@ -133,7 +133,20 @@
                                 </div>
                             </div>
                             <div class="flex items-center justify-between gap-4">
-                                <label class="text-sm font-semibold text-slate-700">General Discount:</label>
+                                <label class="text-sm font-semibold text-slate-700" for="id_discount_label">Discount Label:</label>
+                                <div class="flex-grow max-w-[200px]">
+                                    {{ form.discount_label }}
+                                    <datalist id="discountLabelSuggestions">
+                                        <option value="Discount">
+                                        <option value="Shortage">
+                                        <option value="Weight Shortage">
+                                        <option value="Deduction">
+                                        <option value="Damage">
+                                    </datalist>
+                                </div>
+                            </div>
+                            <div class="flex items-center justify-between gap-4">
+                                <label class="text-sm font-semibold text-slate-700">General <span id="generalDiscountLabelText">{{ form.discount_label.value|default:"Discount" }}</span>:</label>
                                 <div class="flex-grow max-w-[200px]">{{ form.discount }}</div>
                             </div>
                             <div class="flex items-center justify-between gap-4 py-2 border-t border-slate-100">
@@ -413,7 +426,7 @@
                                         <th class="px-6 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500">Route</th>
                                         <th class="px-6 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500 text-right">Weight</th>
                                         <th class="px-6 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500 text-right">Rate</th>
-                                        <th class="px-6 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500 text-right">Discount</th>
+                                        <th id="tripsDiscountColHeader" class="px-6 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500 text-right">{{ form.discount_label.value|default:"Discount" }}</th>
                                         <th class="px-6 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500 text-right">Amount</th>
                                     </tr>
                                 </thead>
@@ -1182,6 +1195,20 @@
                 };
                 tripsDataInput.value = JSON.stringify(tripsData);
             });
+
+            // Sync Discount Label text in form UI
+            const discountLabelInput = document.getElementById('id_discount_label');
+            const syncDiscountLabelUI = () => {
+                const labelText = (discountLabelInput && discountLabelInput.value.trim()) ? discountLabelInput.value.trim() : 'Discount';
+                const generalLabelEl = document.getElementById('generalDiscountLabelText');
+                const tripsColEl = document.getElementById('tripsDiscountColHeader');
+                if (generalLabelEl) generalLabelEl.textContent = labelText;
+                if (tripsColEl) tripsColEl.textContent = labelText;
+            };
+            if (discountLabelInput) {
+                $(discountLabelInput).off('input.discountLabel').on('input.discountLabel', syncDiscountLabelUI);
+                syncDiscountLabelUI();
+            }
 
             // Trip selection change
             $('.trip-checkbox').off('change').on('change', function() {

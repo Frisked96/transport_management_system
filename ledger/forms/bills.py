@@ -44,6 +44,7 @@ class BillForm(forms.ModelForm):
             'standard_rate',
             'amount_override',
             'discount',
+            'discount_label',
             'gst_rate',
             'gst_type',
             'use_roundoff',
@@ -67,6 +68,12 @@ class BillForm(forms.ModelForm):
             'standard_rate': forms.NumberInput(attrs={'step': '0.01', 'id': 'id_standard_rate'}),
             'amount_override': forms.NumberInput(attrs={'step': '0.01', 'id': 'id_amount_override'}),
             'discount': forms.NumberInput(attrs={'step': '0.01', 'id': 'id_discount'}),
+            'discount_label': forms.TextInput(attrs={
+                'id': 'id_discount_label',
+                'list': 'discountLabelSuggestions',
+                'placeholder': 'e.g. Discount, Shortage',
+                'maxlength': '50',
+            }),
             'use_roundoff': forms.CheckboxInput(attrs={'id': 'id_use_roundoff', 'class': 'w-4 h-4 text-emerald-600 border-slate-300 rounded focus:ring-emerald-500'}),
         }
 
@@ -85,6 +92,7 @@ class BillForm(forms.ModelForm):
         self.fields['category'].empty_label = "Select Category (Standard Only)"
         self.fields['category'].required = False
         self.fields['discount'].required = False
+        self.fields['discount_label'].required = False
 
         # 1. Pre-populate bill_no for new records if issuer exists
         if not self.instance.pk:
@@ -185,6 +193,10 @@ class BillForm(forms.ModelForm):
         if val is None or val == '':
             return Decimal('0.00')
         return val
+
+    def clean_discount_label(self):
+        val = (self.cleaned_data.get('discount_label') or '').strip()
+        return val or 'Discount'
 
     def clean(self):
         cleaned_data = super().clean()

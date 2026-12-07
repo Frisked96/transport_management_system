@@ -455,3 +455,66 @@ class BillLRSequencingTests(TestCase):
         self.assertEqual(parse_number_range("10 11 12"), [10, 11, 12])
         self.assertEqual(parse_number_range(""), [])
 
+    def test_custom_discount_label_in_form_and_print(self):
+        """Verify bill discount_label defaults to 'Discount', falls back when blank, and renders custom label (e.g. 'Shortage')."""
+        t1 = Trip.objects.create(
+            vehicle=self.vehicle, party=self.party, route=self.route,
+            weight=Decimal('10.00'), rate_per_ton=Decimal('1000.00'), lr_no="101"
+        )
+        t2 = Trip.objects.create(
+            vehicle=self.vehicle, party=self.party, route=self.route,
+            weight=Decimal('10.00'), rate_per_ton=Decimal('1000.00'), lr_no="102"
+        )
+        t3 = Trip.objects.create(
+            vehicle=self.vehicle, party=self.party, route=self.route,
+            weight=Decimal('10.00'), rate_per_ton=Decimal('1000.00'), lr_no="103"
+        )
+        t4 = Trip.objects.create(
+            vehicle=self.vehicle, party=self.party, route=self.route,
+            weight=Decimal('10.00'), rate_per_ton=Decimal('1000.00'), lr_no="104"
+        )
+
+        # 1. Custom label 'Shortage' with > 3 trips (triggers both main table and annexure)
+        form_data = {
+            'bill_no': 31,
+            'bill_type': 'Trip',
+            'issuer': self.issuer.id,
+            'party': self.party.id,
+            'date': '2026-09-15',
+            'gst_rate': 0,
+            'gst_type': 'GST',
+            'discount': '0.00',
+            'discount_label': 'Shortage',
+            'trips': [t1.id, t2.id, t3.id, t4.id],
+            'trips_data': json.dumps({
+                str(t1.id): {'lr_no': '101', 'discount': '500.00'},
+                str(t2.id): {'lr_no': '102', 'discount': '0.00'},
+                str(t3.id): {'lr_no': '103', 'discount': '0.00'},
+                str(t4.id): {'lr_no': '104', 'discount': '0.00'},
+            })
+        }
+        form = BillForm(data=form_data)
+        self.assertTrue(form.is_valid(), form.errors)
+        bill = form.save()
+        self.assertEqual(bill.discount_label, 'Shortage')
+
+        response = self.client.get(reverse('print-combined-bill', kwargs={'pk': bill.pk}))
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode('utf-8')
+        self.assertIn('<th width="10%">Shortage</th>', content)
+        self.assertIn('<th width="8%">Shortage</th>', content)
+
+        # 2. Blank discount_label falls back to 'Discount'
+        form_data['bill_no'] = 32
+        form_data['discount_label'] = '   '
+        form_data['bill_type'] = 'Standard'
+        form_data['amount_override'] = '5000.00'
+        form_data['discount'] = '250.00'
+        form_data['trips'] = []
+        form_data['trips_data'] = '{}'
+        std_form = BillForm(data=form_data)
+        self.assertTrue(std_form.is_valid(), std_form.errors)
+        std_bill = std_form.save()
+        self.assertEqual(std_bill.discount_label, 'Discount')
+
+

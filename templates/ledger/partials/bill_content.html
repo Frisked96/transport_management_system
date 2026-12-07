@@ -79,7 +79,7 @@
                 <th width="10%">HSN/SAC</th>
                 <th width="10%">Qty (MT)</th>
                 <th width="10%">Rate</th>
-                {% if has_discount %}<th width="10%">Discount</th>{% endif %}
+                {% if has_discount %}<th width="10%">{{ bill.discount_label|default:"Discount" }}</th>{% endif %}
                 <th width="10%">Amount</th>
             </tr>
         </thead>
@@ -335,7 +335,7 @@
                 <th width="8%">Qty</th>
                 <th width="10%">Rate</th>
                 <th width="10%">{% if bill.is_creditor_bill %}Hire Amount{% else %}Revenue{% endif %}</th>
-                {% if has_discount %}<th width="8%">Disc.</th>{% endif %}
+                {% if has_discount %}<th width="8%">{% if bill.discount_label and bill.discount_label != 'Discount' %}{{ bill.discount_label }}{% else %}Disc.{% endif %}</th>{% endif %}
                 {% if bill.gst_type != 'NONE' and bill.gst_rate > 0 %}
                 <th width="10%">Total</th>
                 {% endif %}

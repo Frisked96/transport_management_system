@@ -123,6 +123,7 @@ class Bill(models.Model):
     creditor_invoice_date = models.DateField(blank=True, null=True, verbose_name="Creditor Invoice Date")
     customer_bill = models.ForeignKey('self', null=True, blank=True, on_delete=models.CASCADE, related_name='creditor_bills', verbose_name="Customer Bill Reference")
     discount = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name="Discount")
+    discount_label = models.CharField(max_length=50, blank=True, default="Discount", verbose_name="Discount Label")
     use_roundoff = models.BooleanField(default=True, verbose_name="Use Round Off")
 
     # Cached Financial Fields
