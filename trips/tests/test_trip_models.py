@@ -551,6 +551,69 @@ class TripTollIntegrationTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Ref. Number')
 
+    def test_zero_revenue_trip_creates_placeholder_accrual_and_voucher(self):
+        """A trip without weight or rate still gets a ₹0.00 placeholder accrual and REF- voucher."""
+        from ledger.models import FinancialVoucher
+
+        trip = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.party,
+            date=timezone.datetime(2026, 10, 20).date(),
+            revenue_type=Trip.REVENUE_PER_TON,
+            weight=None,
+            rate_per_ton=Decimal('0.00'),
+        )
+        accrual = FinancialRecord.objects.get(
+            associated_trip=trip,
+            record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+        )
+        self.assertEqual(accrual.amount, Decimal('0.00'))
+        self.assertIsNotNone(accrual.voucher)
+        original_voucher_num = accrual.voucher.voucher_number
+        self.assertTrue(original_voucher_num.startswith('REF-'))
+        self.assertEqual(trip.reference_number, original_voucher_num)
+        self.assertEqual(accrual.voucher.total_settled_amount, Decimal('0.00'))
+
+        # Updating weight and rate updates the same placeholder record and preserves the REF- number
+        trip.weight = Decimal('10.00')
+        trip.rate_per_ton = Decimal('1000.00')
+        trip.save()
+
+        accrual.refresh_from_db()
+        accrual.voucher.refresh_from_db()
+        self.assertEqual(accrual.amount, trip.total_revenue)
+        self.assertEqual(accrual.voucher.voucher_number, original_voucher_num)
+        self.assertEqual(accrual.voucher.total_settled_amount, trip.total_revenue)
+
+    def test_verified_zero_revenue_placeholder_resets_to_pending_on_update(self):
+        """Updating weight/rate on a verified ₹0.00 placeholder resets voucher verification to Pending."""
+        from ledger.models import FinancialVoucher
+
+        trip = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.party,
+            date=timezone.datetime(2026, 10, 21).date(),
+            revenue_type=Trip.REVENUE_PER_TON,
+            weight=None,
+            rate_per_ton=Decimal('0.00'),
+        )
+        voucher = trip.voucher
+        voucher.verification_status = FinancialVoucher.STATUS_VERIFIED
+        voucher.verified_by = self.user
+        voucher.verified_at = timezone.now()
+        voucher.save(update_fields=['verification_status', 'verified_by', 'verified_at'])
+
+        trip.weight = Decimal('15.00')
+        trip.rate_per_ton = Decimal('2000.00')
+        trip.save()
+
+        voucher.refresh_from_db()
+        self.assertEqual(voucher.verification_status, FinancialVoucher.STATUS_PENDING)
+        self.assertIsNone(voucher.verified_by)
+        self.assertEqual(voucher.total_settled_amount, trip.total_revenue)
+        self.assertTrue(any(entry.get('action') == 'altered' for entry in voucher.audit_log))
+
+
 
 
 

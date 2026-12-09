@@ -55,7 +55,7 @@ class TripFinancialService:
                 tv.update_totals()
             return
 
-        if not trip.revenue or not trip.party:
+        if not trip.party:
             FinancialRecord.objects.filter(
                 associated_trip=trip,
                 record_type=FinancialRecord.RECORD_TYPE_INVOICE
@@ -134,6 +134,15 @@ class TripFinancialService:
 
         # Customer revenue accrual (update in-place if party changed so old party balance is refreshed)
         if existing_rec:
+            field_diffs = {}
+            if existing_rec.amount != trip.total_revenue:
+                field_diffs['amount'] = (existing_rec.amount, trip.total_revenue)
+            if existing_rec.party_id != trip.party_id:
+                old_party_name = existing_rec.party.name if existing_rec.party_id else 'None'
+                field_diffs['party'] = (old_party_name, trip.party.name)
+            if existing_rec.date != trip_date:
+                field_diffs['date'] = (existing_rec.date, trip_date)
+
             existing_rec.party = trip.party
             existing_rec.date = trip_date
             existing_rec.account = account
@@ -144,6 +153,9 @@ class TripFinancialService:
             existing_rec.recorded_by = user
             existing_rec.verification_status = FinancialVoucher.STATUS_PENDING
             existing_rec.save()
+
+            if field_diffs and voucher.verification_status == FinancialVoucher.STATUS_VERIFIED:
+                VoucherService.record_alteration(voucher, user, field_diffs)
         else:
             FinancialRecord.objects.create(
                 associated_trip=trip,
