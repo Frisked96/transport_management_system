@@ -1019,6 +1019,29 @@ class CreditorAttachedVehicleBillingTests(TestCase):
         self.assertEqual(Bill.objects.filter(party=self.creditor).count(), 1)
         self.assertEqual(cust_bill.creditor_bills.count(), 0)
 
+        # 4. Delete customer bill -> manually booked standalone vendor bill MUST remain intact with no double-counting
+        cust_bill.delete()
+        self.assertFalse(Bill.objects.filter(pk=cust_bill.pk).exists())
+        self.assertEqual(Bill.objects.filter(party=self.creditor).count(), 1)
+
+        trip.refresh_from_db()
+        self.assertFalse(trip.is_billed)
+        self.assertTrue(trip.is_creditor_billed)
+
+        # Customer accrual restored, vendor Lorry Hire accrual still superseded by standalone vendor bill
+        self.assertTrue(
+            FinancialRecord.objects.filter(
+                associated_trip=trip, party=self.debtor, record_type=FinancialRecord.RECORD_TYPE_INVOICE
+            ).exists()
+        )
+        self.assertFalse(
+            FinancialRecord.objects.filter(
+                associated_trip=trip, party=self.creditor, category=self.cat_lorry_hire
+            ).exists()
+        )
+        self.creditor.refresh_from_db()
+        self.assertEqual(self.creditor.current_balance_cached, Decimal('-18000.00'))
+
 
 
 

@@ -55,30 +55,7 @@ class TripFinancialService:
                 tv.update_totals()
 
             # Vendor (Lorry Hire) accrual handling when trip is customer-billed
-            if trip.is_creditor_billed:
-                cr_bill = trip.creditor_bill
-                vendor_accruals = list(
-                    FinancialRecord.all_objects.filter(
-                        associated_trip=trip,
-                        record_type=FinancialRecord.RECORD_TYPE_INVOICE,
-                        category__name='Lorry Hire',
-                        is_deleted=False,
-                    ).select_related('voucher')
-                )
-                cr_handoff_ids = [
-                    r.pk for r in vendor_accruals if r.superseded_by_bill_id != (cr_bill.pk if cr_bill else None)
-                ]
-                if cr_handoff_ids and cr_bill:
-                    FinancialRecord.all_objects.filter(pk__in=cr_handoff_ids).update(
-                        superseded_by_bill=cr_bill
-                    )
-                for r in vendor_accruals:
-                    if r.voucher_id:
-                        r.voucher.update_totals()
-                return
-
-            # Trip is NOT creditor-billed: ensure vendor Lorry Hire accrual is active & synced
-            TripFinancialService._sync_vendor_hire_accrual(trip)
+            TripFinancialService._sync_vendor_accrual_state(trip)
             return
 
         if not trip.party:
@@ -111,11 +88,11 @@ class TripFinancialService:
         if not existing_rec:
             existing_rec = customer_accrual_qs.first()
 
-        # If restoring a handed-off or legacy soft-deleted accrual, reactivate all trip accruals on this trip
+        # If restoring a handed-off or legacy soft-deleted customer accrual, reactivate customer accruals only
         reactivate_qs = FinancialRecord.all_objects.filter(
             associated_trip=trip,
             record_type=FinancialRecord.RECORD_TYPE_INVOICE,
-        ).filter(
+        ).exclude(category__name='Lorry Hire').filter(
             Q(superseded_by_bill__isnull=False) | Q(is_deleted=True)
         )
         if reactivate_qs.exists():
@@ -197,7 +174,41 @@ class TripFinancialService:
                 verification_status=FinancialVoucher.STATUS_PENDING,
             )
 
-        # Vendor hire accrual for attached vehicles
+        # Vendor hire accrual for attached vehicles (keeps superseded if creditor-billed)
+        TripFinancialService._sync_vendor_accrual_state(trip, voucher=voucher)
+
+    @staticmethod
+    def _sync_vendor_accrual_state(trip, voucher=None):
+        """
+        Keep vendor Lorry Hire accrual superseded when creditor-billed,
+        otherwise ensure it is active and synced to trip.vendor_hire_amount.
+        """
+        from ledger.models import FinancialRecord
+
+        if trip.is_creditor_billed:
+            cr_bill = trip.creditor_bill
+            vendor_accruals = list(
+                FinancialRecord.all_objects.filter(
+                    associated_trip=trip,
+                    record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                    category__name='Lorry Hire',
+                    is_deleted=False,
+                ).select_related('voucher')
+            )
+            cr_handoff_ids = [
+                r.pk for r in vendor_accruals if r.superseded_by_bill_id != (cr_bill.pk if cr_bill else None)
+            ]
+            if cr_handoff_ids and cr_bill:
+                FinancialRecord.all_objects.filter(pk__in=cr_handoff_ids).update(
+                    superseded_by_bill=cr_bill
+                )
+            for r in vendor_accruals:
+                if r.voucher_id:
+                    r.voucher.update_totals()
+            if voucher:
+                voucher.update_totals()
+            return
+
         TripFinancialService._sync_vendor_hire_accrual(trip, voucher=voucher)
 
     @staticmethod
