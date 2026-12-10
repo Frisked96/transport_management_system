@@ -283,7 +283,7 @@ class FinancialFormContextMixin:
 
         context['initial_mode'] = initial_mode
 
-        initial_subtab = 'trips'
+        initial_subtab = 'invoices' if initial_mode == 'vendor' else 'trips'
         if curr_obj:
             if curr_obj.associated_bill_id or curr_obj.bill_allocations.exists():
                 initial_subtab = 'invoices'

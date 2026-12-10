@@ -81,6 +81,8 @@ def update_trip_bill_caches_on_alloc_save(sender, instance, **kwargs):
     TripFinancialService.update_trip_financial_caches(instance.trip)
     if instance.trip.associated_bill:
         BillingService.update_bill_financial_caches(instance.trip.associated_bill)
+    if instance.trip.creditor_bill and not getattr(instance.trip.creditor_bill, '_is_being_deleted', False):
+        BillingService.update_bill_financial_caches(instance.trip.creditor_bill, update_trips=False)
     
     # Update old trip if it changed
     if old_instance and old_instance.trip_id and old_instance.trip_id != instance.trip_id:
@@ -90,6 +92,8 @@ def update_trip_bill_caches_on_alloc_save(sender, instance, **kwargs):
                 TripFinancialService.update_trip_financial_caches(old_trip)
                 if old_trip.associated_bill and not getattr(old_trip.associated_bill, '_is_being_deleted', False):
                     BillingService.update_bill_financial_caches(old_trip.associated_bill)
+                if old_trip.creditor_bill and not getattr(old_trip.creditor_bill, '_is_being_deleted', False):
+                    BillingService.update_bill_financial_caches(old_trip.creditor_bill, update_trips=False)
         except Trip.DoesNotExist:
             pass
 
@@ -112,6 +116,8 @@ def update_trip_bill_caches_on_alloc_delete(sender, instance, **kwargs):
                 TripFinancialService.update_trip_financial_caches(trip)
                 if trip.associated_bill and not getattr(trip.associated_bill, '_is_being_deleted', False):
                     BillingService.update_bill_financial_caches(trip.associated_bill)
+                if trip.creditor_bill and not getattr(trip.creditor_bill, '_is_being_deleted', False):
+                    BillingService.update_bill_financial_caches(trip.creditor_bill, update_trips=False)
         except Trip.DoesNotExist:
             pass
 

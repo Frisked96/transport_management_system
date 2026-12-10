@@ -584,13 +584,61 @@ class BillingService:
         return adjustments
 
     @staticmethod
+    def _sum_bill_trip_payments(bill, is_creditor):
+        """
+        Sum party-scoped trip-level payments (TripAllocation + direct associated_trip records)
+        for trips belonging to this trip-based bill.
+        """
+        from ledger.models import FinancialRecord, TransactionCategory, TripAllocation
+
+        if bill.bill_type != bill.TYPE_TRIP or not bill.party_id:
+            return Decimal('0')
+
+        if hasattr(bill, '_prefetched_objects_cache') and 'bill_trips' in bill._prefetched_objects_cache:
+            trip_ids = [bt.trip_id for bt in bill.bill_trips.all() if bt.trip_id]
+        else:
+            trip_ids = list(bill.trips.values_list('id', flat=True))
+
+        if not trip_ids:
+            return Decimal('0')
+
+        trip_payments = TripAllocation.objects.filter(
+            trip_id__in=trip_ids,
+            financial_record__party_id=bill.party_id,
+        ).aggregate(total=Sum('amount'))['total'] or 0
+
+        if is_creditor:
+            cat_q = (
+                Q(category__name='Payment Out') |
+                Q(category__type=TransactionCategory.TYPE_INCOME) |
+                Q(category__name__in=["Deductions", "TDS", "Shortage", "Debit Note"])
+            )
+        else:
+            cat_q = (
+                Q(category__type=TransactionCategory.TYPE_INCOME) |
+                Q(category__name__in=["Deductions", "TDS", "Shortage", "Credit Note", "Debit Note"])
+            )
+
+        direct_trip_payments = FinancialRecord.objects.filter(
+            associated_trip_id__in=trip_ids,
+            party_id=bill.party_id,
+        ).exclude(
+            Q(record_type=FinancialRecord.RECORD_TYPE_INVOICE) |
+            Q(associated_bill=bill) |
+            Q(bill_allocations__bill=bill) |
+            Q(allocations__trip_id__in=trip_ids)
+        ).filter(cat_q).aggregate(total=Sum('amount'))['total'] or 0
+
+        return Decimal(str(trip_payments)) + Decimal(str(direct_trip_payments))
+
+    @staticmethod
     def calculate_bill_received_amount(bill):
         """
         Helper to calculate amount received/paid against a bill.
-        For debtor bills: income, deductions, TDS, shortage, credit note/debit note.
-        For creditor bills: payment out, deductions, TDS, shortage, debit note.
+        For debtor bills: income, deductions, TDS, shortage, credit note/debit note + party trip payments.
+        For creditor bills: payment out, deductions, TDS, shortage, debit note + party trip payments.
         """
-        from ledger.models import FinancialRecord, TransactionCategory, TripAllocation, Party
+        from ledger.models import FinancialRecord, TransactionCategory, Party
         
         if not bill.pk:
             return Decimal('0')
@@ -614,9 +662,10 @@ class BillingService:
             ).aggregate(total=Sum('amount'))['total'] or 0
 
             bill_allocations = bill.payment_allocations.aggregate(total=Sum('amount'))['total'] or 0
+            trip_payments = BillingService._sum_bill_trip_payments(bill, is_creditor=True)
             adjustments = BillingService._sum_bill_adjustments(bill, is_creditor=True)
 
-            return Decimal(str(direct)) + Decimal(str(bill_allocations)) + adjustments
+            return Decimal(str(direct)) + Decimal(str(bill_allocations)) + trip_payments + adjustments
 
         # Direct links for debtor bill
         direct = bill.financial_records.exclude(
@@ -629,35 +678,8 @@ class BillingService:
         ).aggregate(total=Sum('amount'))['total'] or 0
 
         bill_allocations = bill.payment_allocations.aggregate(total=Sum('amount'))['total'] or 0
-
-        trip_payments = 0
-        if bill.bill_type == bill.TYPE_TRIP:
-             if hasattr(bill, '_prefetched_objects_cache') and 'bill_trips' in bill._prefetched_objects_cache:
-                 trip_ids = [bt.trip_id for bt in bill.bill_trips.all()]
-                 trip_filter = {'trip_id__in': trip_ids}
-                 assoc_trip_filter = {'associated_trip_id__in': trip_ids}
-             else:
-                 bill_trips_qs = bill.trips.all()
-                 trip_filter = {'trip__in': bill_trips_qs}
-                 assoc_trip_filter = {'associated_trip__in': bill_trips_qs}
-
-             trip_payments = TripAllocation.objects.filter(
-                 **trip_filter
-             ).aggregate(total=Sum('amount'))['total'] or 0
-             
-             direct_trip_payments = FinancialRecord.objects.filter(
-                 **assoc_trip_filter
-             ).exclude(
-                 Q(record_type=FinancialRecord.RECORD_TYPE_INVOICE) |
-                 Q(associated_bill=bill) |
-                 Q(bill_allocations__bill=bill)
-             ).filter(
-                 Q(category__type=TransactionCategory.TYPE_INCOME) | 
-                 Q(category__name__in=["Deductions", "TDS", "Shortage", "Credit Note", "Debit Note"])
-             ).aggregate(total=Sum('amount'))['total'] or 0
-             trip_payments += direct_trip_payments
-
+        trip_payments = BillingService._sum_bill_trip_payments(bill, is_creditor=False)
         adjustments = BillingService._sum_bill_adjustments(bill, is_creditor=False)
 
-        return Decimal(str(direct)) + Decimal(str(bill_allocations)) + Decimal(str(trip_payments)) + adjustments
+        return Decimal(str(direct)) + Decimal(str(bill_allocations)) + trip_payments + adjustments
 

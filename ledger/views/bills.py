@@ -522,39 +522,59 @@ class BillDetailView(LoginRequiredMixin, PermissionRequiredMixin, BaseLedgerPerm
             })
             seen_records.add(rec.pk)
 
-        # 3. Trip-based Payments (for trip-based bills)
+        # 3. Trip-based Payments (for trip-based bills, strictly scoped to bill.party)
         if bill.bill_type != 'Standard':
             trip_ids = [bt.trip_id for bt in bill_trips if bt.trip_id]
-            if trip_ids:
+            if trip_ids and bill.party_id:
                 # Trip Allocations (excluding records already accounted for directly or via BillAllocation)
                 trip_allocations = TripAllocation.objects.filter(
-                    trip_id__in=trip_ids
+                    trip_id__in=trip_ids,
+                    financial_record__party_id=bill.party_id,
                 ).exclude(
                     financial_record_id__in=seen_records
                 ).select_related('financial_record', 'financial_record__category', 'trip', 'trip__vehicle')
 
                 trip_alloc_seen = {}
                 for ta in trip_allocations:
+                    vehicle_plate = ta.trip.vehicle.registration_plate if (ta.trip and ta.trip.vehicle) else (ta.trip.trip_number if ta.trip else '')
                     if ta.financial_record_id not in trip_alloc_seen:
-                        vehicle_plate = ta.trip.vehicle.registration_plate if (ta.trip and ta.trip.vehicle) else (ta.trip.trip_number if ta.trip else '')
                         entry = {
                             'financial_record': ta.financial_record,
                             'amount': ta.amount,
+                            'plates': [vehicle_plate] if vehicle_plate else [],
                             'type': f"Trip {vehicle_plate or (ta.trip.pk if ta.trip else '')}".strip()
                         }
                         related_payments.append(entry)
                         trip_alloc_seen[ta.financial_record_id] = entry
                         seen_records.add(ta.financial_record_id)
                     else:
-                        trip_alloc_seen[ta.financial_record_id]['amount'] += ta.amount
+                        entry = trip_alloc_seen[ta.financial_record_id]
+                        entry['amount'] += ta.amount
+                        if vehicle_plate and vehicle_plate not in entry['plates']:
+                            entry['plates'].append(vehicle_plate)
+                        entry['type'] = f"{len(entry['plates'])} Trips ({', '.join(entry['plates'][:2])}{'...' if len(entry['plates']) > 2 else ''})"
 
-                # Direct Trip Records
+                # Direct Trip Records (scoped to bill.party and valid payment/deduction categories)
+                if bill.is_creditor_bill:
+                    cat_q = (
+                        Q(category__name='Payment Out') |
+                        Q(category__type=TransactionCategory.TYPE_INCOME) |
+                        Q(category__name__in=["Deductions", "TDS", "Shortage", "Debit Note"])
+                    )
+                else:
+                    cat_q = (
+                        Q(category__type=TransactionCategory.TYPE_INCOME) |
+                        Q(category__name__in=["Deductions", "TDS", "Shortage", "Credit Note", "Debit Note"])
+                    )
+
                 direct_trip_records = FinancialRecord.objects.filter(
-                    associated_trip_id__in=trip_ids
-                ).exclude(
+                    associated_trip_id__in=trip_ids,
+                    party_id=bill.party_id,
+                ).filter(cat_q).exclude(
                     Q(record_type='Invoice') |
                     Q(associated_bill=bill) |
                     Q(bill_allocations__bill=bill) |
+                    Q(allocations__trip_id__in=trip_ids) |
                     Q(pk__in=seen_records)
                 ).select_related('category', 'associated_trip', 'associated_trip__vehicle')
                 

@@ -64,11 +64,7 @@ def _flush_deferred_refreshes(bill_ids, trip_ids, party_ids, account_ids):
         indirect_bill_ids = set(
             BillTrip.objects.filter(
                 trip_id__in=trip_ids,
-                bill__customer_bill__isnull=True,
-            )
-            .exclude(bill__category__name='Lorry Hire')
-            .filter(Q(bill__party=F('trip__party')) | ~Q(bill__party__party_type='Creditor'))
-            .values_list('bill_id', flat=True)
+            ).values_list('bill_id', flat=True)
         ) - direct_bill_ids
 
     all_bill_ids = direct_bill_ids | indirect_bill_ids

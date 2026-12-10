@@ -1042,7 +1042,283 @@ class CreditorAttachedVehicleBillingTests(TestCase):
         self.creditor.refresh_from_db()
         self.assertEqual(self.creditor.current_balance_cached, Decimal('-18000.00'))
 
+    def test_multi_trip_vendor_payment_updates_vendor_bill_detail_and_isolates_customer_side(self):
+        """
+        Verify that a payment (Payment Out) allocated across multiple vendor trips:
+        - Is returned by get-party-unpaid-trips for the Creditor
+        - Reduces the Vendor Bill's Total Paid Out & Outstanding Payable (even if paid before Vendor Bill creation)
+        - Is shown in the Vendor Bill's BillDetailView Payment History
+        - Never leaks into Customer Trip balances or Customer Bill Payment History (and vice versa)
+        """
+        import json
+        from ledger.models import TripAllocation
+
+        t1 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.debtor,
+            route=self.route,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('3000.00'),
+            vendor_hire_amount=Decimal('20000.00'),
+            date=datetime.date(2026, 12, 1)
+        )
+        t2 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.debtor,
+            route=self.route,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('3000.00'),
+            vendor_hire_amount=Decimal('15000.00'),
+            date=datetime.date(2026, 12, 2)
+        )
+
+        # Customer bills both trips (without auto-generating vendor bill)
+        cust_bill = Bill.objects.create(
+            issuer=self.issuer,
+            party=self.debtor,
+            date=datetime.date(2026, 12, 3),
+            bill_type=Bill.TYPE_TRIP,
+            category=self.cat_trip_payment,
+            gst_rate=0,
+            gst_type=Bill.GST_TYPE_NONE,
+            auto_generate_creditor_bill=False,
+        )
+        cust_bill.trips.add(t1, t2)
+        cust_bill.sync_to_ledger()
+
+        # Customer pays ₹10,000 towards t1
+        cat_trip_pay, _ = TransactionCategory.objects.get_or_create(name='Trip Payment', type='Income')
+        cust_pay = FinancialRecord.objects.create(
+            date=datetime.date(2026, 12, 4),
+            account=self.issuer,
+            party=self.debtor,
+            category=cat_trip_pay,
+            amount=Decimal('10000.00'),
+        )
+        TripAllocation.objects.create(financial_record=cust_pay, trip=t1, amount=Decimal('10000.00'))
+
+        # Verify get-party-unpaid-trips for creditor lists t1 (20,000) and t2 (15,000)
+        api_resp = self.client.get(reverse('get-party-unpaid-trips'), {'party_id': self.creditor.pk})
+        self.assertEqual(api_resp.status_code, 200)
+        api_trips = {item['id']: item for item in api_resp.json()['trips']}
+        self.assertEqual(api_trips[t1.pk]['balance'], 20000.0)
+        self.assertEqual(api_trips[t2.pk]['balance'], 15000.0)
+
+        # Record a single Vendor Payment Out of ₹12,000 split across t1 (₹7,000) and t2 (₹5,000)
+        # BEFORE creating the Vendor Bill
+        resp_pay = self.client.post(reverse('financialrecord-create'), {
+            'date': '2026-12-05',
+            'record_type': 'Transaction',
+            'account': self.issuer.pk,
+            'party': self.creditor.pk,
+            'category': self.cat_payment_out.pk,
+            'amount': '12000.00',
+            'payment_distribution': json.dumps([
+                {'trip_id': t1.pk, 'payment': '7000.00', 'tds': 0, 'deduction': 0},
+                {'trip_id': t2.pk, 'payment': '5000.00', 'tds': 0, 'deduction': 0},
+            ]),
+        })
+        self.assertEqual(resp_pay.status_code, 302)
+
+        # Customer trip & customer bill balances MUST be completely unaffected by vendor payout
+        t1.refresh_from_db()
+        t2.refresh_from_db()
+        cust_bill.refresh_from_db()
+        self.assertEqual(t1.amount_received_cached, Decimal('10000.00'))
+        self.assertEqual(t2.amount_received_cached, Decimal('0.00'))
+        self.assertEqual(cust_bill.amount_received_cached, Decimal('10000.00'))
+        self.assertEqual(cust_bill.outstanding_balance_cached, Decimal('50000.00'))
+
+        # Now book Vendor Bill covering t1 + t2 (Total: 35,000)
+        resp_vb = self.client.post(
+            reverse('vendor-bill-create', kwargs={'party_id': self.creditor.pk}),
+            {
+                'issuer': self.issuer.pk,
+                'date': '2026-12-06',
+                'creditor_invoice_number': 'VB-TRIP-PAY-01',
+                'gst_rate': '0',
+                'gst_type': Bill.GST_TYPE_NONE,
+                'use_roundoff': 'on',
+                'discount': '0.00',
+                'discount_label': 'Discount',
+                'trips_data': json.dumps([
+                    {'trip_id': t1.pk, 'lr_no': '', 'vendor_hire_amount': '20000.00', 'discount': '0.00'},
+                    {'trip_id': t2.pk, 'lr_no': '', 'vendor_hire_amount': '15000.00', 'discount': '0.00'},
+                ]),
+            }
+        )
+        self.assertEqual(resp_vb.status_code, 302)
+
+        vendor_bill = Bill.objects.get(creditor_invoice_number='VB-TRIP-PAY-01')
+        self.assertEqual(vendor_bill.total_amount_cached, Decimal('35000.00'))
+        self.assertEqual(vendor_bill.amount_received_cached, Decimal('12000.00'))
+        self.assertEqual(vendor_bill.outstanding_balance_cached, Decimal('23000.00'))
+        self.assertEqual(vendor_bill.payment_status_cached, Bill.PAYMENT_STATUS_PARTIAL)
+
+        # Vendor Bill Detail View shows the ₹12,000 multi-trip payout and NOT customer's ₹10,000
+        vb_detail = self.client.get(reverse('bill-detail', kwargs={'pk': vendor_bill.pk}))
+        self.assertEqual(vb_detail.status_code, 200)
+        self.assertEqual(len(vb_detail.context['payments']), 1)
+        self.assertEqual(vb_detail.context['payments'][0]['amount'], Decimal('12000.00'))
+        self.assertEqual(vb_detail.context['payments'][0]['financial_record'].party, self.creditor)
+        self.assertContains(vb_detail, '12,000.00')
+        self.assertContains(vb_detail, '23,000.00')
+
+        # Customer Bill Detail View shows ONLY customer's ₹10,000 and NOT vendor's ₹12,000
+        cb_detail = self.client.get(reverse('bill-detail', kwargs={'pk': cust_bill.pk}))
+        self.assertEqual(len(cb_detail.context['payments']), 1)
+        self.assertEqual(cb_detail.context['payments'][0]['amount'], Decimal('10000.00'))
+        self.assertEqual(cb_detail.context['payments'][0]['financial_record'].party, self.debtor)
+
+        # Subsequent vendor payout against t2 (₹3,000) refreshes Vendor Bill caches via signals
+        vend_pay2 = FinancialRecord.objects.create(
+            date=datetime.date(2026, 12, 7),
+            account=self.issuer,
+            party=self.creditor,
+            category=self.cat_payment_out,
+            amount=Decimal('3000.00'),
+        )
+        TripAllocation.objects.create(financial_record=vend_pay2, trip=t2, amount=Decimal('3000.00'))
+
+        vendor_bill.refresh_from_db()
+        self.assertEqual(vendor_bill.amount_received_cached, Decimal('15000.00'))
+        self.assertEqual(vendor_bill.outstanding_balance_cached, Decimal('20000.00'))
 
 
+    def test_delete_customer_bill_with_duplicate_vendor_accruals_does_not_crash(self):
+        """
+        Regression test: Deleting a customer bill whose attached-vehicle trip has
+        historical soft-deleted or duplicate Lorry Hire accrual records must not
+        raise FinancialRecord.MultipleObjectsReturned, and must leave exactly one
+        active customer accrual and one active vendor accrual with accurate balances.
+        """
+        trip = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.debtor,
+            route=self.route,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('2500.00'),
+            vendor_hire_amount=Decimal('18000.00'),
+            date=timezone.now().date(),
+        )
+        cust_bill = Bill.objects.create(
+            issuer=self.issuer,
+            party=self.debtor,
+            date=timezone.now().date(),
+            bill_type=Bill.TYPE_TRIP,
+            category=self.cat_trip_payment,
+        )
+        cust_bill.trips.add(trip)
+        cust_bill.sync_to_ledger()
 
+        # Simulate historical soft-deleted + active duplicate Lorry Hire records on this trip
+        FinancialRecord.objects.create(
+            associated_trip=trip,
+            record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+            party=self.creditor,
+            date=trip.date,
+            category=self.cat_lorry_hire,
+            amount=Decimal('18000.00'),
+            is_deleted=True,
+        )
+        FinancialRecord.objects.create(
+            associated_trip=trip,
+            record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+            party=self.creditor,
+            date=trip.date,
+            category=self.cat_lorry_hire,
+            amount=Decimal('18000.00'),
+        )
+
+        # Delete customer bill via BillDeleteView (also cascades to linked creditor bill)
+        resp = self.client.post(reverse('bill-delete', kwargs={'pk': cust_bill.pk}))
+        self.assertEqual(resp.status_code, 302)
+        self.assertFalse(Bill.objects.filter(pk=cust_bill.pk).exists())
+
+        # Exactly one active customer accrual and one active vendor Lorry Hire accrual remain
+        cust_accs = FinancialRecord.objects.filter(
+            associated_trip=trip,
+            record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+            party=self.debtor,
+        ).exclude(category=self.cat_lorry_hire)
+        vend_accs = FinancialRecord.objects.filter(
+            associated_trip=trip,
+            record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+            party=self.creditor,
+            category=self.cat_lorry_hire,
+        )
+        self.assertEqual(cust_accs.count(), 1)
+        self.assertEqual(vend_accs.count(), 1)
+        self.assertEqual(vend_accs.first().amount, Decimal('18000.00'))
+
+        self.debtor.refresh_from_db()
+        self.creditor.refresh_from_db()
+        self.assertEqual(self.debtor.current_balance_cached, trip.total_revenue)
+        self.assertEqual(self.creditor.current_balance_cached, Decimal('-18000.00'))
+
+    def test_same_party_as_customer_and_vendor_accrual_and_bill_delete(self):
+        """
+        Regression test: When trip.party equals trip.vehicle.vendor, customer
+        (Trip Payment) and vendor (Lorry Hire) accruals must remain distinct and
+        deleting the customer bill must not collide or raise MultipleObjectsReturned.
+        """
+        trip = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.creditor,
+            route=self.route,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('2500.00'),
+            vendor_hire_amount=Decimal('18000.00'),
+            date=timezone.now().date(),
+        )
+        self.assertEqual(
+            FinancialRecord.objects.filter(
+                associated_trip=trip,
+                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                party=self.creditor,
+                category=self.cat_trip_payment,
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            FinancialRecord.objects.filter(
+                associated_trip=trip,
+                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                party=self.creditor,
+                category=self.cat_lorry_hire,
+            ).count(),
+            1,
+        )
+
+        cust_bill = Bill.objects.create(
+            issuer=self.issuer,
+            party=self.creditor,
+            date=timezone.now().date(),
+            bill_type=Bill.TYPE_TRIP,
+            category=self.cat_trip_payment,
+        )
+        cust_bill.trips.add(trip)
+        cust_bill.sync_to_ledger()
+
+        resp = self.client.post(reverse('bill-delete', kwargs={'pk': cust_bill.pk}))
+        self.assertEqual(resp.status_code, 302)
+        self.assertFalse(Bill.objects.filter(pk=cust_bill.pk).exists())
+        self.assertEqual(
+            FinancialRecord.objects.filter(
+                associated_trip=trip,
+                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                party=self.creditor,
+                category=self.cat_trip_payment,
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            FinancialRecord.objects.filter(
+                associated_trip=trip,
+                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                party=self.creditor,
+                category=self.cat_lorry_hire,
+            ).count(),
+            1,
+        )
 

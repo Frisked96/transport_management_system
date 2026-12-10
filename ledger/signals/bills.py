@@ -118,6 +118,11 @@ def sync_trip_ledger_on_billtrip_delete(sender, instance, **kwargs):
     if not instance.trip_id:
         return
 
+    # Bill.delete() explicitly re-syncs all affected trips after deletion completes;
+    # avoid mid-cascade syncs while BillTrip rows are still being torn down.
+    if is_bill_deleting(instance.bill_id) or (hasattr(Bill, '_deleting_pks') and instance.bill_id in Bill._deleting_pks):
+        return
+
     try:
         trip = instance.trip
         # Don't try to sync if the trip itself is being deleted
@@ -139,10 +144,6 @@ def sync_trip_ledger_on_billtrip_delete(sender, instance, **kwargs):
 
     # Don't try to sync the bill if it's being deleted or suppressing sync
     if bill and (getattr(bill, '_is_being_deleted', False) or getattr(bill, '_suppress_billtrip_sync', False)):
-        return
-        
-    # Also check if there's a global flag or we know it's being deleted
-    if is_bill_deleting(instance.bill_id) or (hasattr(Bill, '_deleting_pks') and instance.bill_id in Bill._deleting_pks):
         return
 
     try:

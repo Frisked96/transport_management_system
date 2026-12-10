@@ -199,7 +199,7 @@ class FinancialRecordForm(forms.ModelForm):
                     .order_by('-date')
                 )
 
-            def _configure_trip_field():
+            def _configure_trip_field(include_vendor=False, include_customer=True):
                 record_trip_ids = set()
                 record_contributions = {}
                 if self.instance and self.instance.pk:
@@ -222,23 +222,34 @@ class FinancialRecordForm(forms.ModelForm):
                     except (ValueError, TypeError):
                         pass
 
-                trips_qs = Trip.objects.with_payment_info().select_related('party', 'vehicle').filter(
-                    party__in=parties_for_bills
-                )
-                if record_trip_ids:
-                    trips_qs = trips_qs.filter(
-                        models.Q(id__in=record_trip_ids) | ~models.Q(annotated_status=Trip.PAYMENT_STATUS_PAID)
-                    )
+                trip_party_q = models.Q()
+                if include_customer and include_vendor:
+                    trip_party_q = models.Q(party__in=parties_for_bills) | models.Q(vehicle__vendor__in=parties_for_bills)
+                elif include_vendor:
+                    trip_party_q = models.Q(vehicle__vendor__in=parties_for_bills)
                 else:
-                    trips_qs = trips_qs.exclude(annotated_status=Trip.PAYMENT_STATUS_PAID)
+                    trip_party_q = models.Q(party__in=parties_for_bills)
+
+                trips_qs = Trip.objects.with_payment_info().select_related('party', 'vehicle').filter(trip_party_q)
+                if include_vendor and not include_customer:
+                    if record_trip_ids:
+                        trips_qs = trips_qs.filter(models.Q(id__in=record_trip_ids) | models.Q(vendor_hire_amount__gt=0))
+                    else:
+                        trips_qs = trips_qs.filter(vendor_hire_amount__gt=0)
+                else:
+                    if record_trip_ids:
+                        trips_qs = trips_qs.filter(
+                            models.Q(id__in=record_trip_ids) | ~models.Q(annotated_status=Trip.PAYMENT_STATUS_PAID)
+                        )
+                    else:
+                        trips_qs = trips_qs.exclude(annotated_status=Trip.PAYMENT_STATUS_PAID)
 
                 self.fields['associated_trip'].record_contributions = record_contributions
                 self.fields['associated_trip'].queryset = trips_qs.distinct().order_by('-date')
 
             if party.party_type == Party.TYPE_CREDITOR and not target_party:
-                # Creditors: No per-trip allocations, but support bill settlements
-                if 'associated_trip' in self.fields: del self.fields['associated_trip']
-                if 'payment_distribution' in self.fields: del self.fields['payment_distribution']
+                # Creditors: Support both bill settlements and vendor trip-level allocations
+                _configure_trip_field(include_vendor=True, include_customer=False)
 
                 self.fields['associated_bill'].queryset = _build_bill_queryset()
 
@@ -253,8 +264,8 @@ class FinancialRecordForm(forms.ModelForm):
                     if p_out:
                         self.fields['category'].initial = p_out.id
             elif party.party_type == Party.TYPE_BOTH or target_party:
-                # Dual-role or Contra Adjustment: Can settle trips (client), vendor bills (creditor), or customer invoices
-                _configure_trip_field()
+                # Dual-role or Contra Adjustment: Can settle trips (client or vendor), vendor bills, or customer invoices
+                _configure_trip_field(include_vendor=True, include_customer=True)
                 self.fields['associated_bill'].queryset = _build_bill_queryset()
                 self.fields['category'].queryset = TransactionCategory.objects.filter(
                     models.Q(name__in=['Trip Payment', 'Invoice Payment', 'Payment In', 'Payment Out', 'Standard', 'TDS', 'Deductions', 'Expense'])

@@ -270,9 +270,7 @@ def _collect_record_target_contributions(record, fk_id_attr, alloc_rel, alloc_ta
 def get_party_unpaid_trips(request):
     """
     AJAX endpoint to get unpaid trips for a party (used in payment distribution).
-    Can include trips associated with a specific FinancialRecord being edited,
-    or explicitly included trip IDs, with balances adjusted to reflect their pending
-    amount before this record was applied. Supports target_party_id for on-behalf payments.
+    Supports both Debtor (customer) parties and Creditor (vendor) parties.
     """
     party_id = request.GET.get('target_party_id') or request.GET.get('party_id')
     if not party_id:
@@ -280,6 +278,7 @@ def get_party_unpaid_trips(request):
     
     record_id = request.GET.get('record_id')
     include_trip_id = request.GET.get('include_trip_id')
+    role = request.GET.get('role')
     
     include_ids = set()
     record_contributions = {}
@@ -306,6 +305,83 @@ def get_party_unpaid_trips(request):
     
     try:
         from django.db import models
+        from django.db.models import Sum
+        from ledger.models import TransactionCategory
+
+        party_obj = Party.objects.filter(pk=party_id).first()
+        is_vendor_mode = bool(
+            party_obj and (
+                party_obj.party_type == Party.TYPE_CREDITOR or
+                (party_obj.party_type == Party.TYPE_BOTH and role == 'vendor')
+            )
+        )
+
+        if is_vendor_mode:
+            base_filter = models.Q(vehicle__vendor_id=party_id)
+            if include_ids:
+                base_filter |= models.Q(id__in=include_ids)
+            trips = list(
+                Trip.objects.filter(base_filter)
+                .select_related('vehicle', 'route', 'party')
+                .prefetch_related('bills', 'bills__party', 'bills__category')
+                .order_by('date')
+            )
+
+            trip_ids = [t.id for t in trips]
+            allocs_map = {}
+            directs_map = {}
+            if trip_ids:
+                for row in (
+                    TripAllocation.objects.filter(trip_id__in=trip_ids, financial_record__party_id=party_id)
+                    .values('trip_id')
+                    .annotate(total=Sum('amount'))
+                ):
+                    allocs_map[row['trip_id']] = Decimal(str(row['total'] or 0))
+
+                for row in (
+                    FinancialRecord.objects.filter(associated_trip_id__in=trip_ids, party_id=party_id)
+                    .exclude(record_type=FinancialRecord.RECORD_TYPE_INVOICE)
+                    .exclude(allocations__trip_id__in=trip_ids)
+                    .filter(
+                        models.Q(category__name='Payment Out') |
+                        models.Q(category__type=TransactionCategory.TYPE_INCOME) |
+                        models.Q(category__name__in=["Deductions", "TDS", "Shortage", "Debit Note"])
+                    )
+                    .values('associated_trip_id')
+                    .annotate(total=Sum('amount'))
+                ):
+                    directs_map[row['associated_trip_id']] = Decimal(str(row['total'] or 0))
+
+            data = []
+            for trip in trips:
+                contributed = record_contributions.get(trip.id, Decimal('0'))
+                total_hire = Decimal(str(trip.vendor_hire_amount or 0))
+                orig_received = allocs_map.get(trip.id, Decimal('0')) + directs_map.get(trip.id, Decimal('0'))
+                orig_balance = max(Decimal('0'), total_hire - orig_received)
+
+                adj_received = max(Decimal('0'), orig_received - contributed)
+                adj_balance = max(Decimal('0'), orig_balance + contributed)
+
+                if trip.id not in include_ids and (total_hire <= Decimal('0') or adj_balance <= Decimal('0')):
+                    continue
+
+                cr_bill = trip.creditor_bill
+                data.append({
+                    'id': trip.id,
+                    'trip_number': trip.trip_number,
+                    'lr_no': trip.lr_no or '',
+                    'vehicle': trip.vehicle.registration_plate if trip.vehicle else 'No Vehicle',
+                    'date': trip.date.strftime('%d/%m/%Y') if trip.date else '',
+                    'route': str(trip.route) if trip.route else (f"{trip.pickup_location} → {trip.delivery_location}" if trip.pickup_location else ''),
+                    'customer_name': trip.party.name if trip.party else '',
+                    'creditor_bill_no': cr_bill.display_invoice_number if cr_bill else '',
+                    'total': float(total_hire),
+                    'received': float(adj_received),
+                    'balance': float(adj_balance),
+                    'label': f"{(trip.date.strftime('%d/%m/%Y') if trip.date else '')} - {trip.vehicle.registration_plate if trip.vehicle else ''} (Vendor Due: ₹{adj_balance:,.2f})",
+                })
+            return JsonResponse({'trips': data})
+
         base_filter = models.Q(party_id=party_id)
         if include_ids:
             base_filter |= models.Q(id__in=include_ids)

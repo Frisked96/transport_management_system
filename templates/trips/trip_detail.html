@@ -396,7 +396,7 @@
                 </div>
             </div>
             <div class="p-4">
-                {% if trip.payment_allocations.all or direct_trip_records or trip.associated_bill.financial_records.all %}
+                {% if customer_payment_allocations or vendor_payment_allocations or direct_trip_records or vendor_direct_records or trip.associated_bill.financial_records.all %}
                     <div class="space-y-2 max-h-[350px] overflow-y-auto pr-2">
                         {# 1. Direct Payments to Trip (excluding records already listed via TripAllocation) #}
                         {% for record in direct_trip_records %}
@@ -416,8 +416,8 @@
                             </a>
                         {% endfor %}
 
-                        {# 2. Allocations to Trip #}
-                        {% for allocation in trip.payment_allocations.all %}
+                        {# 2. Allocations to Trip (Customer) #}
+                        {% for allocation in customer_payment_allocations %}
                         <a href="{% url 'financialrecord-detail' allocation.financial_record.pk %}" class="flex items-center justify-between p-3 bg-slate-50 rounded-lg border border-slate-100 hover:border-blue-500 hover:bg-blue-50 transition-all group">
                             <div class="overflow-hidden">
                                 <div class="flex items-center gap-2">
@@ -431,6 +431,36 @@
                                 <p class="text-[9px] text-slate-400">{{ allocation.financial_record.date|date:"d M Y" }}{% if allocation.financial_record.voucher %} • Ref: {{ allocation.financial_record.voucher.voucher_number }}{% elif allocation.financial_record.reference_number %} • Ref: {{ allocation.financial_record.reference_number }}{% endif %}</p>
                             </div>
                             <span class="text-sm font-black text-blue-600 shrink-0">+₹{{ allocation.amount|indian_comma }}</span>
+                        </a>
+                        {% endfor %}
+
+                        {# 2b. Vendor Payouts Allocated to Trip #}
+                        {% for allocation in vendor_payment_allocations %}
+                        <a href="{% url 'financialrecord-detail' allocation.financial_record.pk %}" class="flex items-center justify-between p-3 bg-orange-50/40 rounded-lg border border-orange-100 hover:border-orange-400 hover:bg-orange-50 transition-all group">
+                            <div class="overflow-hidden">
+                                <div class="flex items-center gap-2">
+                                    <p class="text-[10px] font-black text-orange-700 uppercase tracking-tight truncate">Vendor Payout ({{ allocation.financial_record.category.name }})</p>
+                                    {% if allocation.financial_record.voucher %}
+                                    <span class="text-[9px] font-mono font-bold text-slate-600 bg-orange-100 px-1.5 py-0.5 rounded">{{ allocation.financial_record.voucher.voucher_number }}</span>
+                                    {% endif %}
+                                </div>
+                                <p class="text-[9px] text-slate-400">{{ allocation.financial_record.date|date:"d M Y" }} • {{ allocation.financial_record.party.name }}</p>
+                            </div>
+                            <span class="text-sm font-black text-orange-700 shrink-0">-₹{{ allocation.amount|indian_comma }}</span>
+                        </a>
+                        {% endfor %}
+                        {% for record in vendor_direct_records %}
+                        <a href="{% url 'financialrecord-detail' record.pk %}" class="flex items-center justify-between p-3 bg-orange-50/40 rounded-lg border border-orange-100 hover:border-orange-400 hover:bg-orange-50 transition-all group">
+                            <div class="overflow-hidden">
+                                <div class="flex items-center gap-2">
+                                    <p class="text-[10px] font-black text-orange-700 uppercase tracking-tight truncate">Vendor Payout ({{ record.category.name }})</p>
+                                    {% if record.voucher %}
+                                    <span class="text-[9px] font-mono font-bold text-slate-600 bg-orange-100 px-1.5 py-0.5 rounded">{{ record.voucher.voucher_number }}</span>
+                                    {% endif %}
+                                </div>
+                                <p class="text-[9px] text-slate-400">{{ record.date|date:"d M Y" }} • {{ record.party.name }}</p>
+                            </div>
+                            <span class="text-sm font-black text-orange-700 shrink-0">-₹{{ record.amount|indian_comma }}</span>
                         </a>
                         {% endfor %}
 

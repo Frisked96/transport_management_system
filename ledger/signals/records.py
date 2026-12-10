@@ -196,6 +196,10 @@ def update_trip_bill_caches_on_save(sender, instance, **kwargs):
     # 1. Update current associations
     if instance.associated_trip:
         TripFinancialService.update_trip_financial_caches(instance.associated_trip)
+        if instance.associated_trip.associated_bill and instance.party_id == instance.associated_trip.party_id:
+            BillingService.update_bill_financial_caches(instance.associated_trip.associated_bill, update_trips=False)
+        if instance.associated_trip.creditor_bill and instance.party_id == instance.associated_trip.creditor_bill.party_id:
+            BillingService.update_bill_financial_caches(instance.associated_trip.creditor_bill, update_trips=False)
     if instance.associated_bill:
         BillingService.update_bill_financial_caches(instance.associated_bill)
 
@@ -203,6 +207,10 @@ def update_trip_bill_caches_on_save(sender, instance, **kwargs):
     if old_instance:
         if old_instance.associated_trip and old_instance.associated_trip != instance.associated_trip:
             TripFinancialService.update_trip_financial_caches(old_instance.associated_trip)
+            if old_instance.associated_trip.associated_bill and old_instance.party_id == old_instance.associated_trip.party_id:
+                BillingService.update_bill_financial_caches(old_instance.associated_trip.associated_bill, update_trips=False)
+            if old_instance.associated_trip.creditor_bill and old_instance.party_id == old_instance.associated_trip.creditor_bill.party_id:
+                BillingService.update_bill_financial_caches(old_instance.associated_trip.creditor_bill, update_trips=False)
         
         if old_instance.associated_bill and old_instance.associated_bill != instance.associated_bill:
             BillingService.update_bill_financial_caches(old_instance.associated_bill)
@@ -230,6 +238,10 @@ def update_trip_bill_caches_on_delete(sender, instance, **kwargs):
             trip = instance.associated_trip
             if trip and not getattr(trip, '_is_being_deleted', False):
                 TripFinancialService.update_trip_financial_caches(trip)
+                if trip.associated_bill and instance.party_id == trip.party_id and not getattr(trip.associated_bill, '_is_being_deleted', False):
+                    BillingService.update_bill_financial_caches(trip.associated_bill, update_trips=False)
+                if trip.creditor_bill and instance.party_id == trip.creditor_bill.party_id and not getattr(trip.creditor_bill, '_is_being_deleted', False):
+                    BillingService.update_bill_financial_caches(trip.creditor_bill, update_trips=False)
         except Trip.DoesNotExist:
             pass
     

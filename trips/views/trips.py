@@ -214,10 +214,24 @@ class TripDetailView(LoginRequiredMixin, BaseTripPermissionMixin, DetailView):
 
         # Deduplicate direct trip payments against TripAllocation rows so a record
         # carrying both links is never displayed twice in Trip Detail.
-        alloc_fr_ids = {ta.financial_record_id for ta in trip.payment_allocations.all()}
+        all_allocs = list(trip.payment_allocations.select_related('financial_record', 'financial_record__category', 'financial_record__voucher').all())
+        alloc_fr_ids = {ta.financial_record_id for ta in all_allocs}
         context['direct_trip_records'] = [
             rec for rec in trip.financial_records.all()
-            if rec.record_type != 'Invoice' and rec.pk not in alloc_fr_ids
+            if rec.record_type != 'Invoice' and rec.pk not in alloc_fr_ids and (not trip.party_id or rec.party_id == trip.party_id)
+        ]
+        context['customer_payment_allocations'] = [
+            ta for ta in all_allocs
+            if not trip.party_id or ta.financial_record.party_id == trip.party_id
+        ]
+        vendor_id = trip.vehicle.vendor_id if (trip.vehicle and trip.vehicle.is_attached) else None
+        context['vendor_payment_allocations'] = [
+            ta for ta in all_allocs
+            if vendor_id and ta.financial_record.party_id == vendor_id
+        ]
+        context['vendor_direct_records'] = [
+            rec for rec in trip.financial_records.all()
+            if vendor_id and rec.record_type != 'Invoice' and rec.pk not in alloc_fr_ids and rec.party_id == vendor_id
         ]
         return context
 
