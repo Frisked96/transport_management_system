@@ -398,14 +398,20 @@ class FinancialRecordForm(forms.ModelForm):
                 if b_dist_data:
                     total_b = sum(Decimal(str(item.get('payment', item.get('amount', 0)) or 0)) for item in b_dist_data)
                     total_b_tds = sum(Decimal(str(item.get('tds', 0) or 0)) for item in b_dist_data)
+                    total_b_ded = sum(Decimal(str(item.get('deduction', 0) or 0)) for item in b_dist_data)
                     header_amount = cleaned_data.get('amount')
                     is_tds = bool(category and category.name == 'TDS')
+                    is_ded = bool(category and category.name in ['Deductions', 'Shortage'])
 
                     check_b = total_b
                     if is_tds:
                         check_b = total_b_tds
+                    elif is_ded:
+                        check_b = total_b_ded
                     elif total_b == 0 and total_b_tds > 0 and header_amount and abs(total_b_tds - header_amount) < Decimal('0.01'):
                         check_b = total_b_tds
+                    elif total_b == 0 and total_b_ded > 0 and header_amount and abs(total_b_ded - header_amount) < Decimal('0.01'):
+                        check_b = total_b_ded
 
                     if header_amount is not None and header_amount > 0:
                         if check_b > header_amount + Decimal('0.01'):
@@ -417,6 +423,8 @@ class FinancialRecordForm(forms.ModelForm):
 
                     if total_b_tds > 0 and (not cleaned_data.get('tds_amount') or cleaned_data.get('tds_amount') == 0):
                         cleaned_data['tds_amount'] = total_b_tds
+                    if total_b_ded > 0 and (not cleaned_data.get('deduction_amount') or cleaned_data.get('deduction_amount') == 0):
+                        cleaned_data['deduction_amount'] = total_b_ded
             except Exception:
                 pass
 

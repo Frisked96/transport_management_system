@@ -486,7 +486,7 @@
                     <div id="vendor-bills-list" class="space-y-3"></div>
 
                     <!-- Direct / Advance fallback for vendor -->
-                    <div class="pt-4 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+                    <div class="pt-4 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
                         <div>
                             <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1" for="vendor-direct-amount">
                                 Direct Payment / Advance Amount
@@ -498,6 +498,12 @@
                                 TDS Deducted (if any)
                             </label>
                             <input type="number" step="0.01" min="0" inputmode="decimal" id="vendor-direct-tds" placeholder="0.00" class="block w-full px-3 py-2 border border-slate-300 rounded-md text-sm font-bold text-slate-900 bg-white">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1" for="vendor-direct-deduction">
+                                Deductions (Shortage / Charges)
+                            </label>
+                            <input type="number" step="0.01" min="0" inputmode="decimal" id="vendor-direct-deduction" placeholder="0.00" class="block w-full px-3 py-2 border border-slate-300 rounded-md text-sm font-bold text-slate-900 bg-white">
                         </div>
                     </div>
                 </div>
@@ -750,6 +756,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const onaccountTdsInput = document.getElementById('onaccount-tds');
     const vendorDirectAmountInput = document.getElementById('vendor-direct-amount');
     const vendorDirectTdsInput = document.getElementById('vendor-direct-tds');
+    const vendorDirectDedInput = document.getElementById('vendor-direct-deduction');
 
     // State
     const isEditing = "{{ object.pk|default:'' }}" !== "";
@@ -759,7 +766,7 @@ document.addEventListener('DOMContentLoaded', function() {
     let fetchedTrips = [];
     let selectedTripsMap = {}; // id -> { payment, tds, shortage, charges }
     let fetchedBills = [];
-    let selectedBillsMap = {}; // id -> { payment, tds }
+    let selectedBillsMap = {}; // id -> { payment, tds, shortage, charges }
     let initialTripsLoaded = false;
     let initialBillsLoaded = false;
 
@@ -786,7 +793,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 arr.forEach(item => {
                     selectedBillsMap[item.bill_id] = {
                         payment: item.payment !== undefined ? item.payment : (item.amount || 0),
-                        tds: item.tds || 0
+                        tds: item.tds || 0,
+                        shortage: item.shortage || item.deduction || 0,
+                        charges: item.charges || 0
                     };
                 });
             }
@@ -881,6 +890,7 @@ document.addEventListener('DOMContentLoaded', function() {
             Object.values(selectedBillsMap).forEach(item => {
                 pAlloc += (item.payment || 0);
                 tAlloc += (item.tds || 0);
+                dAlloc += (item.shortage || 0) + (item.charges || 0);
             });
         }
 
@@ -905,6 +915,12 @@ document.addEventListener('DOMContentLoaded', function() {
         if (!diffBadge) return;
 
         if (headerTotal <= 0) {
+            if (pAlloc === 0 && (tAlloc > 0 || dAlloc > 0)) {
+                const nonCash = tAlloc + dAlloc;
+                diffBadge.className = 'px-3 py-1.5 rounded-md text-xs font-black uppercase tracking-wider flex items-center gap-1.5 bg-emerald-950/80 text-emerald-300 border border-emerald-600/50';
+                diffBadge.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-400"></i><span>Non-Cash TDS / Deduction (₹${nonCash.toLocaleString('en-IN', {minimumFractionDigits: 2})})</span>`;
+                return;
+            }
             diffBadge.className = 'px-3 py-1.5 rounded-md text-xs font-black uppercase tracking-wider flex items-center gap-1.5 bg-slate-800 text-slate-300';
             diffBadge.innerHTML = '<i class="fa-solid fa-circle-info text-slate-400"></i><span>Enter Total Payment in Header</span>';
             return;
@@ -1850,7 +1866,9 @@ document.addEventListener('DOMContentLoaded', function() {
                         arr.forEach(item => {
                             selectedBillsMap[item.bill_id] = {
                                 payment: item.payment !== undefined ? item.payment : (item.amount || 0),
-                                tds: item.tds || 0
+                                tds: item.tds || 0,
+                                shortage: item.shortage || item.deduction || 0,
+                                charges: item.charges || 0
                             };
                         });
                     }
@@ -1860,10 +1878,13 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (b) {
                     const hVal = parseFloat(hiddenAmount.value) || 0;
                     const tVal = parseFloat(hiddenTdsAmount.value) || 0;
+                    const dVal = parseFloat(hiddenDedAmount.value) || 0;
                     const bDue = parseFloat(b.outstanding) || 0;
                     selectedBillsMap[b.id] = {
-                        payment: hVal > 0 ? hVal : (tVal > 0 ? 0 : bDue),
-                        tds: tVal
+                        payment: hVal > 0 ? hVal : (tVal > 0 || dVal > 0 ? 0 : bDue),
+                        tds: tVal,
+                        shortage: dVal,
+                        charges: 0
                     };
                 }
             }
@@ -1890,10 +1911,12 @@ document.addEventListener('DOMContentLoaded', function() {
         bills.forEach(bill => {
             const isSelected = !!selectedBillsMap[bill.id];
             const due = parseFloat(bill.outstanding) || 0;
-            const state = selectedBillsMap[bill.id] || { payment: '', tds: '' };
+            const state = selectedBillsMap[bill.id] || { payment: '', tds: '', shortage: '', charges: '' };
             const displayPayment = state.payment !== '' ? (parseFloat(state.payment) || 0) : 0;
             const displayTds = state.tds !== '' ? (parseFloat(state.tds) || 0) : 0;
-            const remaining = due - displayPayment - displayTds;
+            const displayShortage = state.shortage !== '' ? (parseFloat(state.shortage) || 0) : 0;
+            const displayCharges = state.charges !== '' ? (parseFloat(state.charges) || 0) : 0;
+            const remaining = due - displayPayment - displayTds - displayShortage - displayCharges;
 
             const card = document.createElement('div');
             card.className = `settle-row bg-white border ${isSelected ? 'is-selected' : 'border-slate-200'} rounded-lg p-3 sm:p-4 space-y-3`;
@@ -1919,11 +1942,11 @@ document.addEventListener('DOMContentLoaded', function() {
                     </div>
                 </div>
 
-                <!-- MANUAL TDS + PAYMENT ENTRY FOR INVOICES -->
-                <div class="bill-inputs ${isSelected ? '' : 'hidden'} pt-3 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+                <!-- 4 FIXED BLOCKS FOR INVOICES: Payment, TDS, Shortage, Charges -->
+                <div class="bill-inputs ${isSelected ? '' : 'hidden'} pt-3 border-t border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
                     <div>
                         <div class="flex items-center justify-between mb-1">
-                            <label class="text-[11px] font-bold text-slate-700 uppercase">Payment Amount</label>
+                            <label class="text-[11px] font-bold text-slate-700 uppercase">Payment</label>
                             <button type="button" class="btn-bill-full text-[10px] font-bold text-blue-700 hover:underline">Pay Full</button>
                         </div>
                         <input type="number" step="0.01" inputmode="decimal" class="inp-bill-payment w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-bold text-slate-900 bg-white" value="${state.payment !== '' ? state.payment : ''}">
@@ -1931,13 +1954,29 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     <div>
                         <div class="flex items-center justify-between mb-1">
-                            <label class="text-[11px] font-bold text-slate-700 uppercase">TDS Amount</label>
+                            <label class="text-[11px] font-bold text-slate-700 uppercase">TDS</label>
                             <div class="flex gap-1">
                                 <button type="button" class="btn-bill-chip-tds text-[10px] font-bold text-amber-700 hover:underline" data-pct="1">1%</button>
                                 <button type="button" class="btn-bill-chip-tds text-[10px] font-bold text-amber-700 hover:underline" data-pct="2">2%</button>
                             </div>
                         </div>
-                        <input type="number" step="0.01" min="0" inputmode="decimal" class="inp-bill-tds w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-bold text-slate-900 bg-white" placeholder="0.00 (manual or round-off)" value="${state.tds !== '' ? state.tds : ''}">
+                        <input type="number" step="0.01" min="0" inputmode="decimal" class="inp-bill-tds w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-bold text-slate-900 bg-white" placeholder="0.00" value="${state.tds !== '' ? state.tds : ''}">
+                    </div>
+
+                    <div>
+                        <div class="flex items-center justify-between mb-1">
+                            <label class="text-[11px] font-bold text-slate-700 uppercase">Shortage</label>
+                            <span class="text-[10px] text-purple-700 font-semibold hidden xs:inline sm:inline">Deduction</span>
+                        </div>
+                        <input type="number" step="0.01" min="0" inputmode="decimal" class="inp-bill-shortage w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-bold text-slate-900 bg-white" placeholder="0.00" value="${state.shortage !== '' ? state.shortage : ''}">
+                    </div>
+
+                    <div>
+                        <div class="flex items-center justify-between mb-1">
+                            <label class="text-[11px] font-bold text-slate-700 uppercase truncate">Charges</label>
+                            <span class="text-[10px] text-purple-700 font-semibold hidden xs:inline sm:inline">Deduction</span>
+                        </div>
+                        <input type="number" step="0.01" min="0" inputmode="decimal" class="inp-bill-charges w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-bold text-slate-900 bg-white" placeholder="0.00" value="${state.charges !== '' ? state.charges : ''}">
                     </div>
                 </div>
 
@@ -1951,16 +1990,20 @@ document.addEventListener('DOMContentLoaded', function() {
             const prevDiv = card.querySelector('.bill-balance-preview');
             const pInp = card.querySelector('.inp-bill-payment');
             const tInp = card.querySelector('.inp-bill-tds');
+            const sInp = card.querySelector('.inp-bill-shortage');
+            const cInp = card.querySelector('.inp-bill-charges');
             const remSpan = card.querySelector('.span-bill-remaining');
 
             const syncBill = () => {
                 const p = parseFloat(pInp.value) || 0;
                 const t = parseFloat(tInp.value) || 0;
-                const rem = due - p - t;
+                const s = parseFloat(sInp.value) || 0;
+                const c = parseFloat(cInp.value) || 0;
+                const rem = due - p - t - s - c;
                 remSpan.innerHTML = formatRemainingBalance(rem);
 
                 if (chk.checked) {
-                    selectedBillsMap[bill.id] = { payment: p, tds: t };
+                    selectedBillsMap[bill.id] = { payment: p, tds: t, shortage: s, charges: c };
                 } else {
                     delete selectedBillsMap[bill.id];
                 }
@@ -1994,17 +2037,23 @@ document.addEventListener('DOMContentLoaded', function() {
                     prevDiv.classList.add('hidden');
                     pInp.value = '';
                     tInp.value = '';
+                    sInp.value = '';
+                    cInp.value = '';
                 }
                 syncBill();
             });
 
             pInp.addEventListener('input', syncBill);
             tInp.addEventListener('input', syncBill);
+            sInp.addEventListener('input', syncBill);
+            cInp.addEventListener('input', syncBill);
 
             card.querySelector('.btn-bill-full').addEventListener('click', () => {
                 const t = parseFloat(tInp.value) || 0;
+                const s = parseFloat(sInp.value) || 0;
+                const c = parseFloat(cInp.value) || 0;
                 const hTotal = parseFloat(hiddenAmount.value) || 0;
-                let maxPay = Math.max(0, due - t);
+                let maxPay = Math.max(0, due - t - s - c);
                 if (hTotal > 0) {
                     let currAlloc = 0;
                     Object.entries(selectedBillsMap).forEach(([id, item]) => {
@@ -2023,8 +2072,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     const base = parseFloat(bill.subtotal) || due;
                     const calculated = Math.round(base * (pct / 100) * 100) / 100;
                     tInp.value = calculated.toFixed(2);
+                    const s = parseFloat(sInp.value) || 0;
+                    const c = parseFloat(cInp.value) || 0;
                     const hTotal = parseFloat(hiddenAmount.value) || 0;
-                    let maxPay = Math.max(0, due - calculated);
+                    let maxPay = Math.max(0, due - calculated - s - c);
                     if (hTotal > 0) {
                         let currAlloc = 0;
                         Object.entries(selectedBillsMap).forEach(([id, item]) => {
@@ -2060,7 +2111,7 @@ document.addEventListener('DOMContentLoaded', function() {
             else btnClearBillSearch.classList.add('hidden');
         }
 
-        const cards = document.querySelectorAll('#bills-list .settle-row');
+        const cards = document.querySelectorAll('#bills-list .settle-row, #vendor-bills-list .settle-row');
         let visibleCount = 0;
         const preselectedBillId = (Object.keys(selectedBillsMap).length === 1) ? Object.keys(selectedBillsMap)[0] : null;
 
@@ -2106,7 +2157,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 p = remainingToAlloc > 0 ? Math.min(due, remainingToAlloc) : 0;
                 remainingToAlloc = Math.max(0, remainingToAlloc - p);
             }
-            selectedBillsMap[b.id] = { payment: p, tds: 0 };
+            selectedBillsMap[b.id] = { payment: p, tds: 0, shortage: 0, charges: 0 };
         });
         renderBills(fetchedBills);
         syncHiddenInputs();
@@ -2196,13 +2247,24 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (billIds.length > 0) {
                     const bDist = [];
                     billIds.forEach(id => {
-                        payment += selectedBillsMap[id].payment;
-                        tds += selectedBillsMap[id].tds;
+                        const item = selectedBillsMap[id];
+                        payment += (item.payment || 0);
+                        tds += (item.tds || 0);
+                        shortage += (item.shortage || 0);
+                        charges += (item.charges || 0);
+
+                        const totalDed = (item.shortage || 0) + (item.charges || 0);
+                        let notes = [];
+                        if ((item.shortage || 0) > 0) notes.push(`Shortage: ₹${item.shortage}`);
+                        if ((item.charges || 0) > 0) notes.push(`Charges: ₹${item.charges}`);
+
                         bDist.push({
                             bill_id: parseInt(id),
-                            payment: selectedBillsMap[id].payment,
-                            amount: selectedBillsMap[id].payment,
-                            tds: selectedBillsMap[id].tds
+                            payment: item.payment || 0,
+                            amount: item.payment || 0,
+                            tds: item.tds || 0,
+                            deduction: totalDed,
+                            deduction_notes: notes.join(', ')
                         });
                     });
                     billDistInput.value = JSON.stringify(bDist);
@@ -2264,13 +2326,24 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (billIds.length > 0) {
                     const bDist = [];
                     billIds.forEach(id => {
-                        payment += selectedBillsMap[id].payment;
-                        tds += selectedBillsMap[id].tds;
+                        const item = selectedBillsMap[id];
+                        payment += (item.payment || 0);
+                        tds += (item.tds || 0);
+                        shortage += (item.shortage || 0);
+                        charges += (item.charges || 0);
+
+                        const totalDed = (item.shortage || 0) + (item.charges || 0);
+                        let notes = [];
+                        if ((item.shortage || 0) > 0) notes.push(`Shortage: ₹${item.shortage}`);
+                        if ((item.charges || 0) > 0) notes.push(`Charges: ₹${item.charges}`);
+
                         bDist.push({
                             bill_id: parseInt(id),
-                            payment: selectedBillsMap[id].payment,
-                            amount: selectedBillsMap[id].payment,
-                            tds: selectedBillsMap[id].tds
+                            payment: item.payment || 0,
+                            amount: item.payment || 0,
+                            tds: item.tds || 0,
+                            deduction: totalDed,
+                            deduction_notes: notes.join(', ')
                         });
                     });
                     billDistInput.value = JSON.stringify(bDist);
@@ -2278,6 +2351,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 } else {
                     payment = parseFloat(vendorDirectAmountInput.value) || 0;
                     tds = parseFloat(vendorDirectTdsInput.value) || 0;
+                    shortage = vendorDirectDedInput ? (parseFloat(vendorDirectDedInput.value) || 0) : 0;
                     associatedBillInput.value = '';
                     billDistInput.value = '';
                 }
@@ -2411,7 +2485,18 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    [expenseAmountInput, driverAmountInput, contraAmountInput, onaccountAmountInput, onaccountTdsInput, vendorDirectAmountInput, vendorDirectTdsInput].forEach(inp => {
+    if (vendorDirectAmountInput) {
+        vendorDirectAmountInput.addEventListener('input', () => {
+            if (currentMode === 'vendor' && currentSubtab !== 'trips' && Object.keys(selectedBillsMap).length === 0) {
+                const val = parseFloat(vendorDirectAmountInput.value) || 0;
+                if (hiddenAmount) hiddenAmount.value = val > 0 ? val.toFixed(2) : '0.00';
+            }
+            syncHiddenInputs();
+            updateSummary();
+        });
+    }
+
+    [expenseAmountInput, driverAmountInput, contraAmountInput, onaccountAmountInput, onaccountTdsInput, vendorDirectTdsInput, vendorDirectDedInput].forEach(inp => {
         if (inp) inp.addEventListener('input', () => {
             syncHiddenInputs();
             updateSummary();
@@ -2449,10 +2534,19 @@ document.addEventListener('DOMContentLoaded', function() {
                 chargesAmt += (item.charges || 0);
             });
         } else if (isBills) {
-            Object.values(selectedBillsMap).forEach(item => {
-                allocatedPayment += (item.payment || 0);
-            });
-            shortageAmt = d;
+            const billIds = Object.keys(selectedBillsMap);
+            if (billIds.length > 0) {
+                Object.values(selectedBillsMap).forEach(item => {
+                    allocatedPayment += (item.payment || 0);
+                    shortageAmt += (item.shortage || 0);
+                    chargesAmt += (item.charges || 0);
+                });
+            } else if (currentMode === 'vendor') {
+                allocatedPayment = vendorDirectAmountInput ? (parseFloat(vendorDirectAmountInput.value) || 0) : 0;
+                shortageAmt = d;
+            } else {
+                shortageAmt = d;
+            }
         } else {
             allocatedPayment = p;
             shortageAmt = d;
@@ -2469,9 +2563,22 @@ document.addEventListener('DOMContentLoaded', function() {
         const statusText = document.getElementById('summary-status-text');
         if (isTrips || isBills) {
             const numSelected = isTrips ? Object.keys(selectedTripsMap).length : Object.keys(selectedBillsMap).length;
-            if (p <= 0 && numSelected === 0) {
+            if (currentMode === 'vendor' && isBills && numSelected === 0) {
+                if (p > 0 || t > 0 || d > 0) {
+                    clearAmountError();
+                    statusText.textContent = 'Ready to Save (Direct)';
+                    statusText.className = 'text-emerald-700 font-extrabold';
+                } else {
+                    statusText.textContent = 'Awaiting Amount';
+                    statusText.className = 'text-slate-400 font-bold';
+                }
+            } else if (p <= 0 && numSelected === 0) {
                 statusText.textContent = 'Awaiting Amount';
                 statusText.className = 'text-slate-400 font-bold';
+            } else if (p <= 0 && allocatedPayment === 0 && (t > 0 || d > 0)) {
+                clearAmountError();
+                statusText.textContent = 'Ready to Save (Non-Cash)';
+                statusText.className = 'text-emerald-700 font-extrabold';
             } else if (p <= 0) {
                 statusText.textContent = 'Enter Total Payment';
                 statusText.className = 'text-amber-600 font-bold';
@@ -2549,10 +2656,15 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (chk && chk.checked && bId) {
                     const pInp = card.querySelector('.inp-bill-payment');
                     const tInp = card.querySelector('.inp-bill-tds');
+                    const sInp = card.querySelector('.inp-bill-shortage');
+                    const cInp = card.querySelector('.inp-bill-charges');
                     if (pInp) {
-                        const p = parseFloat(pInp.value) || 0;
-                        const t = tInp ? (parseFloat(tInp.value) || 0) : 0;
-                        selectedBillsMap[bId] = { payment: p, tds: t };
+                        selectedBillsMap[bId] = {
+                            payment: parseFloat(pInp.value) || 0,
+                            tds: tInp ? (parseFloat(tInp.value) || 0) : 0,
+                            shortage: sInp ? (parseFloat(sInp.value) || 0) : 0,
+                            charges: cInp ? (parseFloat(cInp.value) || 0) : 0
+                        };
                     }
                 } else if (chk && !chk.checked && bId) {
                     delete selectedBillsMap[bId];
@@ -2603,6 +2715,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         Object.values(selectedBillsMap).forEach(item => {
                             pAlloc += (item.payment || 0);
                             tAlloc += (item.tds || 0);
+                            dAlloc += (item.shortage || 0) + (item.charges || 0);
                         });
                     }
 
@@ -2621,35 +2734,39 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     const numSelected = isTrips ? Object.keys(selectedTripsMap).length : Object.keys(selectedBillsMap).length;
                     const isAdvanceMode = (currentMode === 'customer' || currentMode === 'vendor') && (isTrips || isBills) && advanceHidden && advanceHidden.value === 'on';
+                    const isVendorDirect = (currentMode === 'vendor' && isBills && numSelected === 0);
+                    const isNonCashOnly = (pAlloc === 0 && (tAlloc > 0 || dAlloc > 0) && headerTotal === 0);
 
-                    if (numSelected > 0 || headerTotal > 0) {
-                        if (headerTotal <= 0) {
+                    if (!isVendorDirect && (numSelected > 0 || headerTotal > 0)) {
+                        if (headerTotal <= 0 && !isNonCashOnly) {
                             e.preventDefault();
                             showAmountError('Please enter a valid Total Payment amount.');
                             return false;
                         }
 
-                        const diff = Math.round((allocatedTotal - headerTotal) * 100) / 100;
+                        if (!isNonCashOnly) {
+                            const diff = Math.round((allocatedTotal - headerTotal) * 100) / 100;
 
-                        // Over-allocation: always blocked
-                        if (diff > 0.01) {
-                            e.preventDefault();
-                            const itemType = isTrips ? 'trips' : 'invoices';
-                            showAmountError(`Total allocated across ${itemType} (₹${allocatedTotal.toLocaleString('en-IN', {minimumFractionDigits: 2})}) exceeds Total Payment (₹${headerTotal.toLocaleString('en-IN', {minimumFractionDigits: 2})}) by ₹${diff.toLocaleString('en-IN', {minimumFractionDigits: 2})}.`);
-                            return false;
-                        }
-
-                        // Under-allocation
-                        if (diff < -0.01) {
-                            if (isAdvanceMode) {
-                                // Advance mode: partial allocation permitted, sync hidden field
-                                if (advanceHidden) advanceHidden.value = 'on';
-                            } else {
-                                // Exact match required
+                            // Over-allocation: always blocked
+                            if (diff > 0.01) {
                                 e.preventDefault();
                                 const itemType = isTrips ? 'trips' : 'invoices';
-                                showAmountError(`Total allocated across ${itemType} (₹${allocatedTotal.toLocaleString('en-IN', {minimumFractionDigits: 2})}) does not match Total Payment (₹${headerTotal.toLocaleString('en-IN', {minimumFractionDigits: 2})}). Remaining unallocated: ₹${Math.abs(diff).toLocaleString('en-IN', {minimumFractionDigits: 2})}. Check "Allow saving unallocated balance as customer advance" if this is an advance payment.`);
+                                showAmountError(`Total allocated across ${itemType} (₹${allocatedTotal.toLocaleString('en-IN', {minimumFractionDigits: 2})}) exceeds Total Payment (₹${headerTotal.toLocaleString('en-IN', {minimumFractionDigits: 2})}) by ₹${diff.toLocaleString('en-IN', {minimumFractionDigits: 2})}.`);
                                 return false;
+                            }
+
+                            // Under-allocation
+                            if (diff < -0.01) {
+                                if (isAdvanceMode) {
+                                    // Advance mode: partial allocation permitted, sync hidden field
+                                    if (advanceHidden) advanceHidden.value = 'on';
+                                } else {
+                                    // Exact match required
+                                    e.preventDefault();
+                                    const itemType = isTrips ? 'trips' : 'invoices';
+                                    showAmountError(`Total allocated across ${itemType} (₹${allocatedTotal.toLocaleString('en-IN', {minimumFractionDigits: 2})}) does not match Total Payment (₹${headerTotal.toLocaleString('en-IN', {minimumFractionDigits: 2})}). Remaining unallocated: ₹${Math.abs(diff).toLocaleString('en-IN', {minimumFractionDigits: 2})}. Check "Allow saving unallocated balance as customer advance" if this is an advance payment.`);
+                                    return false;
+                                }
                             }
                         }
                     }

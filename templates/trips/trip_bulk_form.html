@@ -245,10 +245,19 @@
                             </div>
 
                             <!-- Vendor Hire -->
-                            <div class="xl:col-span-2 hidden vendor-hire-container transition-all duration-300">
-                                <label class="block text-[10px] font-black text-rose-500 uppercase tracking-widest mb-1">Vendor Hire (₹)</label>
-                                {{ single_form.vendor_hire_amount }}
-                                {% if single_form.vendor_hire_amount.errors %}<p class="text-rose-600 text-[10px] mt-1 font-bold">{{ single_form.vendor_hire_amount.errors.0 }}</p>{% endif %}
+                            <div class="sm:col-span-2 lg:col-span-3 xl:col-span-4 hidden vendor-hire-container transition-all duration-300">
+                                <div class="grid grid-cols-2 gap-2">
+                                    <div class="vendor-rate-container">
+                                        <label class="block text-[10px] font-black text-rose-500 uppercase tracking-widest mb-1">Vendor Rate</label>
+                                        {{ single_form.vendor_hire_rate }}
+                                        {% if single_form.vendor_hire_rate.errors %}<p class="text-rose-600 text-[10px] mt-1 font-bold">{{ single_form.vendor_hire_rate.errors.0 }}</p>{% endif %}
+                                    </div>
+                                    <div>
+                                        <label class="block text-[10px] font-black text-rose-500 uppercase tracking-widest mb-1">Vendor Hire (₹)</label>
+                                        {{ single_form.vendor_hire_amount }}
+                                        {% if single_form.vendor_hire_amount.errors %}<p class="text-rose-600 text-[10px] mt-1 font-bold">{{ single_form.vendor_hire_amount.errors.0 }}</p>{% endif %}
+                                    </div>
+                                </div>
                             </div>
 
                             <!-- Notes -->
@@ -366,9 +375,17 @@
                         </div>
 
                         <!-- Vendor Hire -->
-                        <div class="xl:col-span-2 hidden vendor-hire-container transition-all duration-300">
-                            <label class="block text-[10px] font-black text-rose-500 uppercase tracking-widest mb-1">Vendor Hire (₹)</label>
-                            {{ form.empty_form.vendor_hire_amount }}
+                        <div class="sm:col-span-2 lg:col-span-3 xl:col-span-4 hidden vendor-hire-container transition-all duration-300">
+                            <div class="grid grid-cols-2 gap-2">
+                                <div class="vendor-rate-container">
+                                    <label class="block text-[10px] font-black text-rose-500 uppercase tracking-widest mb-1">Vendor Rate</label>
+                                    {{ form.empty_form.vendor_hire_rate }}
+                                </div>
+                                <div>
+                                    <label class="block text-[10px] font-black text-rose-500 uppercase tracking-widest mb-1">Vendor Hire (₹)</label>
+                                    {{ form.empty_form.vendor_hire_amount }}
+                                </div>
+                            </div>
                         </div>
 
                         <div class="xl:col-span-2 notes-container transition-all duration-300">
@@ -493,7 +510,14 @@ $(document).ready(function() {
                     
                     // Update all revenues
                     $('.form-row:not(#empty-form-template .form-row)').each(function() {
-                        updateRevenue($(this));
+                        const $row = $(this);
+                        const vRate = parseFloat($row.find('[name$="-vendor_hire_rate"]').val()) || 0;
+                        const cRate = parseFloat($row.find('[name$="-rate_per_ton"]').val()) || 0;
+                        if (vRate > 0 && Math.abs(vRate - cRate) > 0.001) {
+                            $row.data('vendor-sync-mode', 'rate');
+                        }
+                        updateVendorHireState($row);
+                        updateRevenue($row);
                     });
                 }
             } catch (e) {
@@ -639,6 +663,7 @@ $(document).ready(function() {
         const $estRevenueTotal = $row.find('.est-revenue-total');
         const $estRevenueSub = $row.find('.est-revenue-sub');
         const $weightContainer = $row.find('.weight-container');
+        const $vendorRateContainer = $row.find('.vendor-rate-container');
         const $gstInput = $row.find('[name$="-gst_type_snapshot"]');
 
         const type = $revenueType.val();
@@ -650,10 +675,12 @@ $(document).ready(function() {
             baseRevenue = rate;
             $rateLabel.text('Fixed Amount');
             $weightContainer.addClass('opacity-40 grayscale pointer-events-none');
+            $vendorRateContainer.addClass('opacity-40 grayscale pointer-events-none');
         } else {
             baseRevenue = weight * rate;
             $rateLabel.text('Rate per Ton');
             $weightContainer.removeClass('opacity-40 grayscale pointer-events-none');
+            $vendorRateContainer.removeClass('opacity-40 grayscale pointer-events-none');
         }
 
         const gstType = $gstInput.val() || 'GST';
@@ -666,17 +693,39 @@ $(document).ready(function() {
         
         // Vendor hire auto-sync logic
         const $vendorHireContainer = $row.find('.vendor-hire-container');
+        const $vendorRateInput = $row.find('[name$="-vendor_hire_rate"]');
         const $vendorHireInput = $row.find('[name$="-vendor_hire_amount"]');
         const prevRevenue = $row.data('prev-revenue') || 0;
-        const currentVendorHire = parseFloat($vendorHireInput.val()) || 0;
-        
+        const prevRate = $row.data('prev-rate') || 0;
+        const syncMode = $row.data('vendor-sync-mode') || 'auto';
+        const currentVRate = parseFloat($vendorRateInput.val()) || 0;
+        const currentVHire = parseFloat($vendorHireInput.val()) || 0;
+
         if (!$vendorHireContainer.hasClass('hidden')) {
-            // Only auto-update if it's currently 0 or matches the previous revenue
-            if (currentVendorHire === 0 || currentVendorHire === prevRevenue) {
-                $vendorHireInput.val(baseRevenue);
+            if (type === 'fixed') {
+                if (syncMode === 'auto' && (currentVHire === 0 || Math.abs(currentVHire - prevRevenue) < 0.001)) {
+                    $vendorHireInput.val(baseRevenue ? baseRevenue.toFixed(2) : 0);
+                }
+            } else if (syncMode === 'rate' || (currentVRate > 0 && Math.abs(currentVRate - prevRate) > 0.001 && currentVRate !== rate)) {
+                $row.data('vendor-sync-mode', 'rate');
+                $vendorHireInput.val(weight > 0 ? (weight * currentVRate).toFixed(2) : '0.00');
+            } else if (syncMode === 'amount') {
+                if (weight > 0 && currentVHire > 0) {
+                    $vendorRateInput.val((currentVHire / weight).toFixed(2));
+                }
+            } else {
+                // Auto-sync untouched vendor rate & base value with customer rate & base revenue
+                if (currentVRate === 0 || Math.abs(currentVRate - prevRate) < 0.001) {
+                    $vendorRateInput.val(rate > 0 ? rate.toFixed(2) : '');
+                }
+                const effectiveVRate = parseFloat($vendorRateInput.val()) || 0;
+                if (currentVHire === 0 || Math.abs(currentVHire - prevRevenue) < 0.001 || Math.abs(currentVRate - prevRate) < 0.001) {
+                    $vendorHireInput.val(weight > 0 && effectiveVRate > 0 ? (weight * effectiveVRate).toFixed(2) : baseRevenue);
+                }
             }
         }
         $row.data('prev-revenue', baseRevenue);
+        $row.data('prev-rate', rate);
     }
 
     // Row-level GST Toggle Button Handler
@@ -711,7 +760,11 @@ $(document).ready(function() {
         const vehicleId = $row.find('[name$="-vehicle"]').val();
         const cachedData = getCachedData();
         const $vendorHireContainer = $row.find('.vendor-hire-container');
+        const $vendorRateInput = $row.find('[name$="-vendor_hire_rate"]');
         const $vendorHireInput = $row.find('[name$="-vendor_hire_amount"]');
+        const weight = parseFloat($row.find('[name$="-weight"]').val()) || 0;
+        const custRate = parseFloat($row.find('[name$="-rate_per_ton"]').val()) || 0;
+        const revType = $row.find('[name$="-revenue_type"]').val();
         
         let isAttached = false;
         if (vehicleId && cachedData.vehicles) {
@@ -723,14 +776,28 @@ $(document).ready(function() {
         
         if (isAttached) {
             $vendorHireContainer.removeClass('hidden');
+            const currentVRate = parseFloat($vendorRateInput.val()) || 0;
             const currentVal = parseFloat($vendorHireInput.val()) || 0;
             const revenue = $row.data('prev-revenue') || 0;
-            if (currentVal === 0) {
-                $vendorHireInput.val(revenue);
+
+            if (revType !== 'fixed' && currentVRate > 0 && currentVal === 0 && weight > 0) {
+                $vendorHireInput.val((weight * currentVRate).toFixed(2));
+            } else if (revType !== 'fixed' && currentVal > 0 && currentVRate === 0 && weight > 0) {
+                $vendorRateInput.val((currentVal / weight).toFixed(2));
+            } else {
+                if (revType !== 'fixed' && currentVRate === 0 && custRate > 0) {
+                    $vendorRateInput.val(custRate.toFixed(2));
+                }
+                if (currentVal === 0) {
+                    const effectiveRate = parseFloat($vendorRateInput.val()) || 0;
+                    $vendorHireInput.val(revType !== 'fixed' && weight > 0 && effectiveRate > 0 ? (weight * effectiveRate).toFixed(2) : revenue);
+                }
             }
         } else {
             $vendorHireContainer.addClass('hidden');
+            $vendorRateInput.val('');
             $vendorHireInput.val(0);
+            $row.data('vendor-sync-mode', 'auto');
         }
     }
 
@@ -738,6 +805,22 @@ $(document).ready(function() {
     function attachRowListeners($row) {
         $row.on('change', '[name$="-revenue_type"]', function() { updateRevenue($row); });
         $row.on('input', '[name$="-weight"], [name$="-rate_per_ton"]', function() { updateRevenue($row); });
+        $row.on('input', '[name$="-vendor_hire_rate"]', function() {
+            $row.data('vendor-sync-mode', 'rate');
+            const weight = parseFloat($row.find('[name$="-weight"]').val()) || 0;
+            const vRate = parseFloat($(this).val()) || 0;
+            if ($row.find('[name$="-revenue_type"]').val() !== 'fixed') {
+                $row.find('[name$="-vendor_hire_amount"]').val(weight > 0 ? (weight * vRate).toFixed(2) : '0.00');
+            }
+        });
+        $row.on('input', '[name$="-vendor_hire_amount"]', function() {
+            $row.data('vendor-sync-mode', 'amount');
+            const weight = parseFloat($row.find('[name$="-weight"]').val()) || 0;
+            const vHire = parseFloat($(this).val()) || 0;
+            if ($row.find('[name$="-revenue_type"]').val() !== 'fixed' && weight > 0) {
+                $row.find('[name$="-vendor_hire_rate"]').val((vHire / weight).toFixed(2));
+            }
+        });
         
         $row.on('change', '[name$="-route"]', function() {
             const routeId = $(this).val();
@@ -804,6 +887,7 @@ $(document).ready(function() {
             const prevCompany = $(`[name="${prevPrefix}-company_account"]`).val();
             const prevLRSource = $(`[name="${prevPrefix}-lr_source"]`).val();
             const prevRate = $(`[name="${prevPrefix}-rate_per_ton"]`).val();
+            const prevVendorRate = $(`[name="${prevPrefix}-vendor_hire_rate"]`).val();
             const prevRevenueType = $(`[name="${prevPrefix}-revenue_type"]`).val();
             const prevGst = $(`[name="${prevPrefix}-gst_type_snapshot"]`).val();
             
@@ -814,6 +898,12 @@ $(document).ready(function() {
             if (prevCompany) $newRow.find(`[name="${newPrefix}-company_account"]`).val(prevCompany);
             if (prevLRSource) $newRow.find(`[name="${newPrefix}-lr_source"]`).val(prevLRSource);
             if (prevRate) $newRow.find(`[name="${newPrefix}-rate_per_ton"]`).val(prevRate);
+            if (prevVendorRate) {
+                $newRow.find(`[name="${newPrefix}-vendor_hire_rate"]`).val(prevVendorRate);
+                if (parseFloat(prevVendorRate) > 0 && Math.abs((parseFloat(prevVendorRate) || 0) - (parseFloat(prevRate) || 0)) > 0.001) {
+                    $newRow.data('vendor-sync-mode', 'rate');
+                }
+            }
             if (prevRevenueType) $newRow.find(`[name="${newPrefix}-revenue_type"]`).val(prevRevenueType);
             if (prevGst) {
                 $newRow.find(`[name="${newPrefix}-gst_type_snapshot"]`).val(prevGst);
@@ -836,10 +926,11 @@ $(document).ready(function() {
     // --- Keyboard Navigation & Shortcuts ---
     function getRowFocusableFields($row) {
         const fields = [];
-        $row.find('.grid').find('input:not([type="hidden"]), select, textarea').each(function() {
+        $row.find('.grid').first().find('input:not([type="hidden"]), select, textarea').each(function() {
             const $el = $(this);
             if ($el.is('[disabled], [readonly]')) return;
             if ($el.closest('.weight-container').hasClass('pointer-events-none')) return;
+            if ($el.closest('.vendor-rate-container').hasClass('pointer-events-none')) return;
             if ($el.closest('.vendor-hire-container').hasClass('hidden')) return;
 
             if ($el.is('select') && $el.data('select2')) {

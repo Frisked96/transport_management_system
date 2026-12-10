@@ -1,6 +1,7 @@
 """
 Forms for Trips application
 """
+from decimal import Decimal
 from django import forms
 from .models import Trip, Route
 from fleet.models import Vehicle
@@ -50,6 +51,14 @@ class TripForm(forms.ModelForm):
         initial=Trip.LR_SOURCE_OWN,
         required=False,
         label='LR Source'
+    )
+    vendor_hire_rate = forms.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal('0'),
+        label='Vendor Rate / MT (₹)',
+        widget=forms.NumberInput(attrs={'step': '0.01', 'inputmode': 'decimal', 'placeholder': '0.00'})
     )
     
     class Meta:
@@ -119,23 +128,39 @@ class TripForm(forms.ModelForm):
             if current_gst:
                 self.fields['gst_type_snapshot'].initial = current_gst
 
+            if (
+                self.instance.weight
+                and self.instance.weight > 0
+                and self.instance.vendor_hire_amount
+                and self.instance.vendor_hire_amount > 0
+            ):
+                initial_v_rate = (
+                    Decimal(str(self.instance.vendor_hire_amount)) / Decimal(str(self.instance.weight))
+                ).quantize(Decimal('0.01'))
+                self.initial.setdefault('vendor_hire_rate', initial_v_rate)
+                self.fields['vendor_hire_rate'].initial = initial_v_rate
+
             if self.instance.is_billed:
                 for field_name, field in self.fields.items():
-                    if field_name == 'vendor_hire_amount' and not self.instance.is_creditor_billed:
+                    if field_name in ('vendor_hire_amount', 'vendor_hire_rate') and not self.instance.is_creditor_billed:
                         continue
                     field.disabled = True
                     if field_name in ['party', 'rate_per_ton', 'gst_type_snapshot']:
                         field.help_text = f"{field.label} cannot be changed because this trip is already billed. Delete the associated bill first."
-                if self.instance.is_creditor_billed and 'vendor_hire_amount' in self.fields:
-                    self.fields['vendor_hire_amount'].disabled = True
-                    self.fields['vendor_hire_amount'].help_text = (
-                        "Vendor Hire cannot be changed because this trip is included in a vendor bill."
-                    )
-            elif self.instance.is_creditor_billed and 'vendor_hire_amount' in self.fields:
-                self.fields['vendor_hire_amount'].disabled = True
-                self.fields['vendor_hire_amount'].help_text = (
-                    "Vendor Hire cannot be changed because this trip is included in a vendor bill."
-                )
+                if self.instance.is_creditor_billed:
+                    for v_field in ('vendor_hire_amount', 'vendor_hire_rate'):
+                        if v_field in self.fields:
+                            self.fields[v_field].disabled = True
+                            self.fields[v_field].help_text = (
+                                "Vendor Hire cannot be changed because this trip is included in a vendor bill."
+                            )
+            elif self.instance.is_creditor_billed:
+                for v_field in ('vendor_hire_amount', 'vendor_hire_rate'):
+                    if v_field in self.fields:
+                        self.fields[v_field].disabled = True
+                        self.fields[v_field].help_text = (
+                            "Vendor Hire cannot be changed because this trip is included in a vendor bill."
+                        )
             elif self.instance.active_lorry_receipt:
                 lr_num = self.instance.active_lorry_receipt.lr_number
                 for field_name in ('lr_source', 'lr_no', 'company_account'):
@@ -174,4 +199,23 @@ class TripForm(forms.ModelForm):
             raise forms.ValidationError(
                 f"Trip {self.instance.trip_number} is already billed and cannot be edited. Delete the associated bill first."
             )
+        vendor_hire_rate = cleaned_data.get('vendor_hire_rate')
+        vendor_hire_amount = cleaned_data.get('vendor_hire_amount')
+        revenue_type = cleaned_data.get('revenue_type') or Trip.REVENUE_PER_TON
+        weight = cleaned_data.get('weight')
+        rate_changed_only = (
+            'vendor_hire_rate' in self.changed_data
+            and 'vendor_hire_amount' not in self.changed_data
+        )
+        if (
+            revenue_type == Trip.REVENUE_PER_TON
+            and vendor_hire_rate is not None
+            and vendor_hire_rate > 0
+            and weight
+            and weight > 0
+            and (vendor_hire_amount is None or vendor_hire_amount == 0 or rate_changed_only)
+        ):
+            cleaned_data['vendor_hire_amount'] = (
+                Decimal(str(weight)) * Decimal(str(vendor_hire_rate))
+            ).quantize(Decimal('0.01'))
         return cleaned_data

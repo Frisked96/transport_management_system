@@ -1322,3 +1322,167 @@ class CreditorAttachedVehicleBillingTests(TestCase):
             1,
         )
 
+    def test_vendor_bill_payment_with_tds_and_deductions(self):
+        """
+        Verify paying a Vendor Bill with Payment Out + TDS + Deductions (Shortage/Charges),
+        as well as a non-cash deduction-only vendor bill settlement & edit.
+        """
+        import json
+        from ledger.models import BillAllocation
+
+        trip1 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.debtor,
+            route=self.route,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('1200.00'),
+            vendor_hire_amount=Decimal('10000.00'),
+            date=datetime.date(2026, 12, 1),
+        )
+        trip2 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.debtor,
+            route=self.route,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('1000.00'),
+            vendor_hire_amount=Decimal('5000.00'),
+            date=datetime.date(2026, 12, 2),
+        )
+
+        # Create two standalone Creditor Bills (₹10,000 and ₹5,000)
+        for inv_num, trip, amt in [
+            ('VB-DED-01', trip1, '10000.00'),
+            ('VB-DED-02', trip2, '5000.00'),
+        ]:
+            resp_vb = self.client.post(
+                reverse('vendor-bill-create', kwargs={'party_id': self.creditor.pk}),
+                {
+                    'issuer': self.issuer.pk,
+                    'date': '2026-12-03',
+                    'creditor_invoice_number': inv_num,
+                    'gst_rate': '0',
+                    'gst_type': Bill.GST_TYPE_NONE,
+                    'use_roundoff': 'on',
+                    'discount': '0.00',
+                    'discount_label': 'Discount',
+                    'trips_data': json.dumps([
+                        {'trip_id': trip.pk, 'lr_no': '', 'vendor_hire_amount': amt, 'discount': '0.00'}
+                    ]),
+                },
+            )
+            self.assertEqual(resp_vb.status_code, 302)
+
+        vb1 = Bill.objects.get(creditor_invoice_number='VB-DED-01')
+        vb2 = Bill.objects.get(creditor_invoice_number='VB-DED-02')
+
+        # 1. Record Payment Out screen from vb1 shows deductions UI & opens in vendor/invoices mode
+        get_pay = self.client.get(
+            reverse('financialrecord-create'),
+            {'party': self.creditor.pk, 'associated_bill': vb1.pk, 'amount': '10000.00'},
+        )
+        self.assertEqual(get_pay.status_code, 200)
+        self.assertEqual(get_pay.context['initial_mode'], 'vendor')
+        self.assertEqual(get_pay.context['initial_subtab'], 'invoices')
+        self.assertContains(get_pay, 'inp-bill-shortage')
+        self.assertContains(get_pay, 'vendor-direct-deduction')
+
+        # 2. Submit Payment Out (8500) + TDS (1000) + Deductions (500: Shortage 300, Charges 200)
+        self.issuer.refresh_from_db()
+        issuer_before = self.issuer.current_balance_cached
+        resp_pay = self.client.post(reverse('financialrecord-create'), {
+            'date': '2026-12-05',
+            'record_type': 'Transaction',
+            'account': self.issuer.pk,
+            'party': self.creditor.pk,
+            'category': self.cat_payment_out.pk,
+            'amount': '8500.00',
+            'deduction_amount': '500.00',
+            'deduction_notes': 'Shortage: ₹300, Charges: ₹200',
+            'bill_distribution': json.dumps([
+                {
+                    'bill_id': vb1.pk,
+                    'payment': '8500.00',
+                    'amount': '8500.00',
+                    'tds': '1000.00',
+                    'deduction': '500.00',
+                    'deduction_notes': 'Shortage: ₹300, Charges: ₹200',
+                }
+            ]),
+        })
+        self.assertEqual(resp_pay.status_code, 302)
+
+        vb1.refresh_from_db()
+        self.assertEqual(vb1.amount_received_cached, Decimal('10000.00'))
+        self.assertEqual(vb1.outstanding_balance_cached, Decimal('0.00'))
+        self.assertEqual(vb1.payment_status_cached, Bill.PAYMENT_STATUS_PAID)
+
+        allocs = list(vb1.payment_allocations.select_related('financial_record__category'))
+        self.assertEqual(len(allocs), 3)
+        by_cat = {a.financial_record.category.name: a for a in allocs}
+        self.assertEqual(by_cat['Payment Out'].amount, Decimal('8500.00'))
+        self.assertEqual(by_cat['TDS'].amount, Decimal('1000.00'))
+        self.assertEqual(by_cat['Deductions'].amount, Decimal('500.00'))
+        self.assertIsNone(by_cat['Deductions'].financial_record.account)
+        self.assertIn('Shortage: ₹300', by_cat['Deductions'].financial_record.description)
+
+        # Only cash Payment Out decreases bank balance
+        self.issuer.refresh_from_db()
+        self.assertEqual(self.issuer.current_balance_cached, issuer_before - Decimal('8500.00'))
+
+        # Bill detail displays all 3 settlement components
+        vb1_detail = self.client.get(reverse('bill-detail', kwargs={'pk': vb1.pk}))
+        self.assertEqual(vb1_detail.status_code, 200)
+        self.assertEqual(len(vb1_detail.context['payments']), 3)
+        self.assertContains(vb1_detail, '[Deductions]')
+
+        # 3. Non-cash deduction-only settlement on vb2 (0 payment, 600 deduction)
+        resp_ded_only = self.client.post(reverse('financialrecord-create'), {
+            'date': '2026-12-06',
+            'record_type': 'Transaction',
+            'account': self.issuer.pk,
+            'party': self.creditor.pk,
+            'category': self.cat_payment_out.pk,
+            'amount': '0.00',
+            'deduction_amount': '600.00',
+            'bill_distribution': json.dumps([
+                {
+                    'bill_id': vb2.pk,
+                    'payment': '0.00',
+                    'amount': '0.00',
+                    'tds': '0.00',
+                    'deduction': '600.00',
+                    'deduction_notes': 'Shortage: ₹600',
+                }
+            ]),
+        })
+        self.assertEqual(resp_ded_only.status_code, 302)
+
+        vb2.refresh_from_db()
+        self.assertEqual(vb2.amount_received_cached, Decimal('600.00'))
+        self.assertEqual(vb2.outstanding_balance_cached, Decimal('4400.00'))
+        ded_rec = BillAllocation.objects.get(bill=vb2).financial_record
+        self.assertEqual(ded_rec.category.name, 'Deductions')
+
+        # 4. Edit the Deductions record and update allocated bill deduction to 800
+        edit_url = reverse('financialrecord-update', kwargs={'pk': ded_rec.pk})
+        edit_get = self.client.get(edit_url)
+        self.assertEqual(edit_get.status_code, 200)
+        initial_bdist = json.loads(edit_get.context['form'].initial['bill_distribution'])
+        self.assertEqual(initial_bdist[0]['shortage'], 600.0)
+
+        edit_post = self.client.post(edit_url, {
+            'date': '2026-12-06',
+            'record_type': 'Transaction',
+            'party': self.creditor.pk,
+            'category': ded_rec.category_id,
+            'amount': '800.00',
+            'bill_distribution': json.dumps([
+                {'bill_id': vb2.pk, 'payment': '0.00', 'amount': '0.00', 'tds': '0.00', 'deduction': '800.00'}
+            ]),
+        })
+        self.assertEqual(edit_post.status_code, 302)
+        vb2.refresh_from_db()
+        self.assertEqual(vb2.amount_received_cached, Decimal('800.00'))
+        self.assertEqual(vb2.outstanding_balance_cached, Decimal('4200.00'))
+
+

@@ -173,10 +173,24 @@
                     </div>
 
                     <!-- Row 3b: Vendor Hire (only for attached vehicles) -->
-                    <div class="md:col-span-3" id="vendor-hire-container" style="display: none;">
-                        <label class="block text-xs sm:text-[10px] font-black text-orange-500 uppercase tracking-widest mb-1.5">Vendor Hire (₹)</label>
-                        {{ form.vendor_hire_amount }}
-                        {% if form.vendor_hire_amount.errors %}<p class="text-rose-600 text-[10px] mt-1 font-bold">{{ form.vendor_hire_amount.errors.0 }}</p>{% endif %}
+                    <div class="md:col-span-6" id="vendor-hire-container" {% if not object or not object.vehicle.is_attached %}style="display: none;"{% endif %}>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-6">
+                            <div id="vendor-rate-container">
+                                <label class="block text-xs sm:text-[10px] font-black text-orange-500 uppercase tracking-widest mb-1.5">Vendor Rate / MT (₹)</label>
+                                {{ form.vendor_hire_rate }}
+                                {% if form.vendor_hire_rate.errors %}<p class="text-rose-600 text-[10px] mt-1 font-bold">{{ form.vendor_hire_rate.errors.0 }}</p>{% endif %}
+                            </div>
+                            <div>
+                                <label class="block text-xs sm:text-[10px] font-black text-orange-500 uppercase tracking-widest mb-1.5">Vendor Hire (₹)</label>
+                                {{ form.vendor_hire_amount }}
+                                {% if form.vendor_hire_amount.errors %}<p class="text-rose-600 text-[10px] mt-1 font-bold">{{ form.vendor_hire_amount.errors.0 }}</p>{% endif %}
+                            </div>
+                        </div>
+                        {% if object and object.is_creditor_billed %}
+                            <p class="text-amber-600 text-xs mt-1 font-semibold flex items-center">
+                                <i class="fa-solid fa-lock mr-1"></i> Vendor hire rate &amp; amount are locked because this trip is included in a vendor bill.
+                            </p>
+                        {% endif %}
                     </div>
 
                     <!-- Row 4: Notes -->
@@ -263,7 +277,12 @@ $(document).ready(function() {
     const $estRevenueTotal = $('#est-revenue-total');
     const $estRevenueBreakdown = $('#est-revenue-breakdown');
     const $weightContainer = $('#weight-container');
+    const $vendorHireContainer = $('#vendor-hire-container');
+    const $vendorRateContainer = $('#vendor-rate-container');
+    const $vendorRate = $('#id_vendor_hire_rate');
+    const $vendorHire = $('#id_vendor_hire_amount');
     const $gstInput = $('#id_gst_type_snapshot');
+    let vendorSyncMode = (parseFloat($vendorHire.val()) || 0) > 0 ? 'amount' : 'auto';
 
     function updateRevenue() {
         const type = $revenueType.val();
@@ -275,10 +294,16 @@ $(document).ready(function() {
             baseRevenue = rate;
             $rateLabel.text('Fixed Amount');
             $weightContainer.addClass('opacity-40 grayscale pointer-events-none');
+            $vendorRateContainer.addClass('opacity-40 grayscale pointer-events-none');
         } else {
             baseRevenue = weight * rate;
             $rateLabel.text('Rate per Ton');
             $weightContainer.removeClass('opacity-40 grayscale pointer-events-none');
+            $vendorRateContainer.removeClass('opacity-40 grayscale pointer-events-none');
+            if ($vendorHireContainer.is(':visible') && vendorSyncMode === 'rate') {
+                const vRate = parseFloat($vendorRate.val()) || 0;
+                $vendorHire.val(weight > 0 ? (weight * vRate).toFixed(2) : '0.00');
+            }
         }
 
         const gstType = $gstInput.val() || 'GST';
@@ -293,6 +318,24 @@ $(document).ready(function() {
     $revenueType.on('change', updateRevenue);
     $weight.on('input', updateRevenue);
     $rate.on('input', updateRevenue);
+
+    $vendorRate.on('input', function() {
+        vendorSyncMode = 'rate';
+        const weight = parseFloat($weight.val()) || 0;
+        const vRate = parseFloat($(this).val()) || 0;
+        if ($revenueType.val() !== 'fixed') {
+            $vendorHire.val(weight > 0 ? (weight * vRate).toFixed(2) : '0.00');
+        }
+    });
+
+    $vendorHire.on('input', function() {
+        vendorSyncMode = 'amount';
+        const weight = parseFloat($weight.val()) || 0;
+        const vHire = parseFloat($(this).val()) || 0;
+        if ($revenueType.val() !== 'fixed' && weight > 0) {
+            $vendorRate.val((vHire / weight).toFixed(2));
+        }
+    });
 
     // GST Toggle button click handler
     $('.gst-toggle-btn').on('click', function() {
@@ -342,7 +385,6 @@ $(document).ready(function() {
 
     // Vendor Hire visibility toggle based on vehicle ownership
     const $vehicleSelect = $('#id_vehicle');
-    const $vendorHireContainer = $('#vendor-hire-container');
     
     // Build a map of vehicle ID -> ownership & company_account from cached reference data
     let vehicleOwnership = {};
@@ -381,11 +423,18 @@ $(document).ready(function() {
     $('#id_lr_source').on('change', syncLRSourceLabels);
     syncLRSourceLabels();
     
+    const initialVehicleAttached = "{% if object and object.vehicle.is_attached %}{{ object.vehicle_id }}{% endif %}";
     function toggleVendorHire() {
         const vehicleId = $vehicleSelect.val();
         const ownership = vehicleOwnership[vehicleId];
-        if (ownership === 'Attached') {
+        if (ownership === 'Attached' || (initialVehicleAttached && String(vehicleId) === String(initialVehicleAttached))) {
             $vendorHireContainer.show();
+            const weight = parseFloat($weight.val()) || 0;
+            const vHire = parseFloat($vendorHire.val()) || 0;
+            const vRate = parseFloat($vendorRate.val()) || 0;
+            if ($revenueType.val() !== 'fixed' && vHire > 0 && vRate === 0 && weight > 0) {
+                $vendorRate.val((vHire / weight).toFixed(2));
+            }
         } else {
             $vendorHireContainer.hide();
         }

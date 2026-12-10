@@ -228,3 +228,72 @@ class TripEntryAndGstToggleTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('route_rates', response.context)
         self.assertIn('route_gst_types', response.context)
+
+    def test_vendor_hire_rate_derives_base_value_on_create_and_edit(self):
+        """Verify entering vendor_hire_rate on attached vehicle trips computes vendor_hire_amount on create and edit."""
+        vendor = Party.objects.create(name='Attached Fleet Vendor', party_type=Party.TYPE_CREDITOR)
+        attached_vehicle = Vehicle.objects.create(
+            registration_plate='MH 14 VT 1111',
+            status=Vehicle.STATUS_ACTIVE,
+            ownership=Vehicle.OWNERSHIP_ATTACHED,
+            vendor=vendor,
+        )
+
+        # 1. Bulk create via trip-create with vendor_hire_rate and blank vendor_hire_amount
+        post_data = {
+            'form-TOTAL_FORMS': '1',
+            'form-INITIAL_FORMS': '0',
+            'form-MIN_NUM_FORMS': '0',
+            'form-MAX_NUM_FORMS': '1000',
+            'form-0-date': timezone.now().date().isoformat(),
+            'form-0-party': self.debtor.id,
+            'form-0-route': self.route_mumbai_pune.id,
+            'form-0-vehicle': attached_vehicle.id,
+            'form-0-gst_type_snapshot': 'GST',
+            'form-0-revenue_type': Trip.REVENUE_PER_TON,
+            'form-0-weight': '25.00',
+            'form-0-rate_per_ton': '1000.00',
+            'form-0-vendor_hire_rate': '920.00',
+            'form-0-vendor_hire_amount': '0',
+        }
+        response = self.client.post(reverse('trip-create'), post_data)
+        self.assertEqual(response.status_code, 302)
+
+        trip = Trip.objects.get(vehicle=attached_vehicle)
+        self.assertEqual(trip.vendor_hire_amount, Decimal('23000.00'))
+        self.assertEqual(trip.vendor_rate, Decimal('920.00'))
+
+        # 2. GET TripUpdateView pre-populates vendor_hire_rate initial value
+        edit_url = reverse('trip-update', kwargs={'pk': trip.pk})
+        get_resp = self.client.get(edit_url)
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertEqual(get_resp.context['form'].initial.get('vendor_hire_rate'), Decimal('920.00'))
+        self.assertContains(get_resp, 'id_vendor_hire_rate')
+
+        # 3. POST update changing only vendor_hire_rate recomputes vendor_hire_amount
+        edit_post = {
+            'date': trip.date.isoformat(),
+            'lr_source': Trip.LR_SOURCE_OWN,
+            'vehicle': attached_vehicle.id,
+            'party': self.debtor.id,
+            'route': self.route_mumbai_pune.id,
+            'gst_type_snapshot': 'GST',
+            'revenue_type': Trip.REVENUE_PER_TON,
+            'weight': '25.00',
+            'rate_per_ton': '1000.00',
+            'vendor_hire_rate': '940.00',
+            'vendor_hire_amount': '23000.00',
+        }
+        upd_resp = self.client.post(edit_url, edit_post)
+        self.assertEqual(upd_resp.status_code, 302)
+        trip.refresh_from_db()
+        self.assertEqual(trip.vendor_hire_amount, Decimal('23500.00'))
+        self.assertEqual(trip.vendor_rate, Decimal('940.00'))
+
+        # 4. Explicit custom base value in vendor_hire_amount takes precedence over vendor_hire_rate
+        edit_post['vendor_hire_rate'] = '940.00'
+        edit_post['vendor_hire_amount'] = '23100.00'
+        upd_resp2 = self.client.post(edit_url, edit_post)
+        self.assertEqual(upd_resp2.status_code, 302)
+        trip.refresh_from_db()
+        self.assertEqual(trip.vendor_hire_amount, Decimal('23100.00'))

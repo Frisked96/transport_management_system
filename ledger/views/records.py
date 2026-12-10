@@ -240,6 +240,12 @@ class FinancialFormContextMixin:
         b_id = req.GET.get('associated_bill')
         mode_param = req.GET.get('mode')
 
+        bill_obj = None
+        if b_id:
+            bill_obj = Bill.objects.select_related('party', 'category').filter(pk=b_id).first()
+        elif curr_obj and curr_obj.associated_bill_id:
+            bill_obj = curr_obj.associated_bill
+
         if mode_param in ['customer', 'vendor', 'expense', 'driver', 'contra']:
             initial_mode = mode_param
         elif is_contra or req.GET.get('is_inter_party_adjustment') == '1':
@@ -248,6 +254,8 @@ class FinancialFormContextMixin:
             initial_mode = 'driver'
         elif (cat_obj and cat_obj.type == TransactionCategory.TYPE_EXPENSE and not party_obj and not p_id and not b_id and not t_id):
             initial_mode = 'expense'
+        elif bill_obj and bill_obj.is_creditor_bill:
+            initial_mode = 'vendor'
         elif party_obj:
             if party_obj.party_type == Party.TYPE_CREDITOR or (cat_obj and cat_obj.name == 'Payment Out'):
                 initial_mode = 'vendor'
@@ -262,15 +270,8 @@ class FinancialFormContextMixin:
                     initial_mode = 'customer'
             except Party.DoesNotExist:
                 initial_mode = 'customer'
-        elif b_id:
-            try:
-                b = Bill.objects.select_related('party').get(pk=b_id)
-                if b.party and b.party.party_type == Party.TYPE_CREDITOR:
-                    initial_mode = 'vendor'
-                else:
-                    initial_mode = 'customer'
-            except Bill.DoesNotExist:
-                initial_mode = 'customer'
+        elif bill_obj:
+            initial_mode = 'vendor' if bill_obj.is_creditor_bill else 'customer'
         elif c_id:
             try:
                 c = TransactionCategory.objects.get(pk=c_id)
@@ -293,7 +294,7 @@ class FinancialFormContextMixin:
                 initial_subtab = 'invoices'
             elif cat_obj and cat_obj.name == 'Trip Payment':
                 initial_subtab = 'trips'
-            elif cat_obj and cat_obj.name == 'TDS':
+            elif cat_obj and cat_obj.name in ['TDS', 'Deductions', 'Shortage']:
                 if curr_obj.associated_bill_id or curr_obj.bill_allocations.exists():
                     initial_subtab = 'invoices'
                 elif curr_obj.associated_trip_id or curr_obj.allocations.exists():
@@ -368,11 +369,11 @@ class FinancialRecordCreateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
         bill_id = self.request.GET.get('associated_bill')
         if bill_id:
             try:
-                bill = Bill.objects.get(pk=bill_id)
+                bill = Bill.objects.select_related('party', 'category').get(pk=bill_id)
                 initial['associated_bill'] = bill
                 if 'party' not in initial and bill.party:
                     initial['party'] = bill.party
-                if 'category' not in initial and bill.party and bill.party.party_type == Party.TYPE_CREDITOR:
+                if 'category' not in initial and bill.is_creditor_bill:
                     p_out = TransactionCategory.objects.filter(name='Payment Out').first()
                     if p_out:
                         initial['category'] = p_out
@@ -742,7 +743,7 @@ class FinancialRecordCreateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
                         queued_bill_ids = set()
 
                         for p, p_items in bills_by_party.items():
-                            p_total = sum(Decimal(str(item.get('amount', 0))) for b, item in p_items)
+                            p_total = sum(Decimal(str(item.get('payment', item.get('amount', 0)) or 0)) for b, item in p_items)
                             p_rec = FinancialRecord.objects.create(
                                 date=form.cleaned_data['date'],
                                 account=form.cleaned_data.get('account'),
@@ -760,7 +761,7 @@ class FinancialRecordCreateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
                                 self.object = p_rec
 
                             for b, item in p_items:
-                                b_amt = Decimal(str(item.get('amount', 0)))
+                                b_amt = Decimal(str(item.get('payment', item.get('amount', 0)) or 0))
                                 if b_amt > 0:
                                     bill_allocs.append(BillAllocation(financial_record=p_rec, bill=b, amount=b_amt))
                                     queued_bill_ids.add(b.pk)
@@ -777,81 +778,141 @@ class FinancialRecordCreateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
                         return redirect('financialrecord-list')
 
                     # Single-Party Distribution Flow
-                    self.object = form.save(commit=False)
-                    self.object.associated_bill = None
-                    self.object.associated_trip = None
-                    self.object.paid_by_party = paid_by_party
-                    self.object.recorded_by = self.request.user
-                    self.object.voucher = voucher
-                    self.object.verification_status = FinancialVoucher.STATUS_PENDING
-                    if not self.object.description:
-                        alloc_bill_nums = []
-                        for item in bill_data:
-                            bid = item.get('bill_id')
-                            try:
-                                amt_val = Decimal(str(item.get('amount')))
-                            except (ValueError, InvalidOperation):
-                                amt_val = Decimal('0')
-                            if amt_val > 0 and bid in bills_by_id:
-                                alloc_bill_nums.append(bills_by_id[bid].bill_number or 'Draft')
-                        if alloc_bill_nums:
-                            payer_note = f" (Paid by {paid_by_party.name})" if paid_by_party and paid_by_party != self.object.party else ""
-                            self.object.description = f"Paid across invoices: {', '.join(alloc_bill_nums)}{payer_note}"
-                    self.object.save()
+                    total_payment = sum(Decimal(str(item.get('payment', item.get('amount', 0)) or 0)) for item in bill_data)
+                    total_tds = sum(Decimal(str(item.get('tds', 0) or 0)) for item in bill_data)
+                    total_deduction = sum(Decimal(str(item.get('deduction', 0) or 0)) for item in bill_data)
 
-                    # TDS record if specified
-                    tds_record = None
-                    if has_tds:
+                    if total_tds == 0 and has_tds:
+                        total_tds = tds_amount
+                    if total_deduction == 0 and has_deduction:
+                        total_deduction = deduction_amount
+
+                    allow_advance = form.cleaned_data.get('allow_advance_allocation', False)
+                    header_amount = form.cleaned_data.get('amount') or Decimal('0')
+                    record_amount = header_amount if (allow_advance and header_amount > 0) else total_payment
+
+                    self.object = None
+                    bill_allocs = []
+                    queued_bill_ids = set()
+
+                    if record_amount > 0:
+                        self.object = form.save(commit=False)
+                        self.object.associated_bill = None
+                        self.object.associated_trip = None
+                        self.object.amount = record_amount
+                        self.object.paid_by_party = paid_by_party
+                        self.object.recorded_by = self.request.user
+                        self.object.voucher = voucher
+                        self.object.verification_status = FinancialVoucher.STATUS_PENDING
+                        if not self.object.description:
+                            alloc_bill_nums = []
+                            for item in bill_data:
+                                bid = item.get('bill_id')
+                                p_val = Decimal(str(item.get('payment', item.get('amount', 0)) or 0))
+                                if p_val > 0 and bid in bills_by_id:
+                                    alloc_bill_nums.append(bills_by_id[bid].bill_number or 'Draft')
+                            if alloc_bill_nums:
+                                payer_note = f" (Paid by {paid_by_party.name})" if paid_by_party and paid_by_party != self.object.party else ""
+                                self.object.description = f"Paid across invoices: {', '.join(alloc_bill_nums)}{payer_note}"
+                        self.object.save()
+
+                        for item in bill_data:
+                            bill_id = item.get('bill_id')
+                            p_amt = Decimal(str(item.get('payment', item.get('amount', 0)) or 0))
+                            if p_amt > 0 and bill_id in bills_by_id:
+                                bill_allocs.append(BillAllocation(
+                                    financial_record=self.object,
+                                    bill=bills_by_id[bill_id],
+                                    amount=p_amt
+                                ))
+                                queued_bill_ids.add(bill_id)
+
+                    def _allocate_bill_component(comp_record, field_key, comp_total, has_explicit):
+                        for item in bill_data:
+                            bill_id = item.get('bill_id')
+                            bill = bills_by_id.get(bill_id)
+                            if not bill:
+                                continue
+                            if has_explicit:
+                                val = Decimal(str(item.get(field_key, 0) or 0))
+                                if val > 0:
+                                    bill_allocs.append(BillAllocation(financial_record=comp_record, bill=bill, amount=val))
+                                    queued_bill_ids.add(bill_id)
+                            elif total_payment > 0:
+                                p_amt = Decimal(str(item.get('payment', item.get('amount', 0)) or 0))
+                                if p_amt > 0:
+                                    bill_allocs.append(BillAllocation(
+                                        financial_record=comp_record,
+                                        bill=bill,
+                                        amount=comp_total * (p_amt / total_payment)
+                                    ))
+                                    queued_bill_ids.add(bill_id)
+
+                    if total_tds > 0:
                         tds_category, _ = TransactionCategory.objects.get_or_create(
                             name='TDS',
                             defaults={'type': TransactionCategory.TYPE_EXPENSE, 'description': 'Tax Deducted at Source'}
                         )
                         tds_record = FinancialRecord.objects.create(
-                            date=self.object.date,
+                            date=self.object.date if self.object else form.cleaned_data['date'],
                             account=None,
-                            party=self.object.party,
+                            party=self.object.party if self.object else form.cleaned_data['party'],
                             paid_by_party=paid_by_party,
-                            driver=self.object.driver,
+                            driver=self.object.driver if self.object else form.cleaned_data.get('driver'),
                             associated_bill=None,
-                            record_type=self.object.record_type,
+                            record_type=self.object.record_type if self.object else form.cleaned_data.get('record_type', 'Transaction'),
                             category=tds_category,
-                            amount=tds_amount,
-                            description=f"Auto-generated TDS for {self.object.category.name} entry #{self.object.entry_number}",
+                            amount=total_tds,
+                            description=f"Auto-generated TDS for Invoice settlement across {len(bill_data)} bill(s)",
                             recorded_by=self.request.user,
                             voucher=voucher,
                             verification_status=FinancialVoucher.STATUS_PENDING
                         )
+                        if not self.object:
+                            self.object = tds_record
+                        has_explicit_tds = any(Decimal(str(item.get('tds', 0) or 0)) > 0 for item in bill_data)
+                        _allocate_bill_component(tds_record, 'tds', total_tds, has_explicit_tds)
 
-                    total_allocated = sum(Decimal(str(item.get('amount', 0))) for item in bill_data)
-                    bill_allocs = []
-                    queued_bill_ids = set()
-                    for item in bill_data:
-                        bill_id = item.get('bill_id')
-                        try:
-                            amount = Decimal(str(item.get('amount')))
-                        except (ValueError, InvalidOperation):
-                            raise ValueError(f"Invalid amount format for bill {bill_id}")
-
-                        if amount > 0 and bill_id in bills_by_id:
-                            bill = bills_by_id[bill_id]
-                            queued_bill_ids.add(bill_id)
-                            if has_tds and total_allocated > 0:
-                                ratio = amount / total_allocated
-                                payment_alloc = self.object.amount * ratio
-                                tds_alloc = tds_amount * ratio
-                                bill_allocs.append(BillAllocation(financial_record=self.object, bill=bill, amount=payment_alloc))
-                                bill_allocs.append(BillAllocation(financial_record=tds_record, bill=bill, amount=tds_alloc))
-                            else:
-                                bill_allocs.append(BillAllocation(
-                                    financial_record=self.object,
-                                    bill=bill,
-                                    amount=amount
-                                ))
+                    if total_deduction > 0:
+                        deductions_category, _ = TransactionCategory.objects.get_or_create(
+                            name='Deductions',
+                            defaults={'type': TransactionCategory.TYPE_EXPENSE, 'description': 'Deductions (shortage, charges, etc.)'}
+                        )
+                        notes_list = [str(item.get('deduction_notes', '')).strip() for item in bill_data if str(item.get('deduction_notes', '')).strip()]
+                        if deduction_notes.strip():
+                            notes_list.append(deduction_notes.strip())
+                        ded_desc = f"Deductions: {', '.join(notes_list)}" if notes_list else f"Deductions across {len(bill_data)} bill(s)"
+                        ded_record = FinancialRecord.objects.create(
+                            date=self.object.date if self.object else form.cleaned_data['date'],
+                            account=None,
+                            party=self.object.party if self.object else form.cleaned_data['party'],
+                            paid_by_party=paid_by_party,
+                            driver=self.object.driver if self.object else form.cleaned_data.get('driver'),
+                            associated_bill=None,
+                            record_type=self.object.record_type if self.object else form.cleaned_data.get('record_type', 'Transaction'),
+                            category=deductions_category,
+                            amount=total_deduction,
+                            description=ded_desc,
+                            recorded_by=self.request.user,
+                            voucher=voucher,
+                            verification_status=FinancialVoucher.STATUS_PENDING
+                        )
+                        if not self.object:
+                            self.object = ded_record
+                        has_explicit_ded = any(Decimal(str(item.get('deduction', 0) or 0)) > 0 for item in bill_data)
+                        _allocate_bill_component(ded_record, 'deduction', total_deduction, has_explicit_ded)
 
                     if bill_allocs:
                         BillAllocation.objects.bulk_create(bill_allocs)
                         for bid in queued_bill_ids:
                             queue_bill_refresh(bid)
+
+                    if not self.object:
+                        self.object = form.save(commit=False)
+                        self.object.recorded_by = self.request.user
+                        self.object.voucher = voucher
+                        self.object.verification_status = FinancialVoucher.STATUS_PENDING
+                        self.object.save()
 
                     voucher.update_totals()
                     messages.success(self.request, f'Payment recorded across {len(bill_data)} bills under Reference #{voucher.voucher_number}. (Pending Verification)')
@@ -911,7 +972,7 @@ class FinancialRecordCreateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
                     name='Deductions',
                     defaults={'type': TransactionCategory.TYPE_EXPENSE, 'description': 'Deductions (shortage, charges, etc.)'}
                 )
-                ded_desc = deduction_notes.strip() if deduction_notes.strip() else f"Deductions for {form.cleaned_data.get('associated_trip') or 'Trip'}"
+                ded_desc = deduction_notes.strip() if deduction_notes.strip() else f"Deductions for {form.cleaned_data.get('associated_trip') or form.cleaned_data.get('associated_bill') or 'Party'}"
                 ded_record = FinancialRecord.objects.create(
                     date=self.object.date if self.object else form.cleaned_data['date'],
                     account=None,
@@ -980,7 +1041,7 @@ class FinancialRecordUpdateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
         initial = super().get_initial()
         # Pre-populate distributions for editing
         is_tds = bool(self.object.category and self.object.category.name == 'TDS')
-        is_ded = bool(self.object.category and self.object.category.name == 'Deductions')
+        is_ded = bool(self.object.category and self.object.category.name in ['Deductions', 'Shortage'])
 
         if self.object.allocations.exists():
             initial['payment_distribution'] = json.dumps([
@@ -1031,9 +1092,11 @@ class FinancialRecordUpdateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
             initial['bill_distribution'] = json.dumps([
                 {
                     'bill_id': a.bill_id,
-                    'payment': 0 if is_tds else float(a.amount),
+                    'payment': 0 if (is_tds or is_ded) else float(a.amount),
                     'amount': float(a.amount),
-                    'tds': float(a.amount) if is_tds else 0
+                    'tds': float(a.amount) if is_tds else 0,
+                    'shortage': float(a.amount) if is_ded else 0,
+                    'charges': 0
                 }
                 for a in self.object.bill_allocations.all()
             ])
@@ -1044,13 +1107,15 @@ class FinancialRecordUpdateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
             initial['bill_distribution'] = json.dumps([
                 {
                     'bill_id': self.object.associated_bill_id,
-                    'payment': 0 if is_tds else amt,
+                    'payment': 0 if (is_tds or is_ded) else amt,
                     'amount': amt,
-                    'tds': amt if is_tds else 0
+                    'tds': amt if is_tds else 0,
+                    'shortage': amt if is_ded else 0,
+                    'charges': 0
                 }
             ])
             initial['associated_bill'] = self.object.associated_bill_id
-        elif is_tds and self.object.voucher:
+        elif (is_tds or is_ded) and self.object.voucher:
             v_rec = self.object.voucher.financial_records.exclude(pk=self.object.pk).filter(
                 Q(associated_bill__isnull=False) | Q(bill_allocations__isnull=False)
             ).first()
@@ -1059,13 +1124,27 @@ class FinancialRecordUpdateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
                 if v_rec.associated_bill_id:
                     initial['associated_bill'] = v_rec.associated_bill_id
                     initial['bill_distribution'] = json.dumps([
-                        {'bill_id': v_rec.associated_bill_id, 'payment': 0, 'amount': amt, 'tds': amt}
+                        {
+                            'bill_id': v_rec.associated_bill_id,
+                            'payment': 0,
+                            'amount': amt,
+                            'tds': amt if is_tds else 0,
+                            'shortage': amt if is_ded else 0,
+                            'charges': 0
+                        }
                     ])
                 elif v_rec.bill_allocations.exists():
                     first_b = v_rec.bill_allocations.first()
                     initial['associated_bill'] = first_b.bill_id
                     initial['bill_distribution'] = json.dumps([
-                        {'bill_id': first_b.bill_id, 'payment': 0, 'amount': amt, 'tds': amt}
+                        {
+                            'bill_id': first_b.bill_id,
+                            'payment': 0,
+                            'amount': amt,
+                            'tds': amt if is_tds else 0,
+                            'shortage': amt if is_ded else 0,
+                            'charges': 0
+                        }
                     ])
 
         # If account is not directly on this record (e.g. TDS record), inherit from sibling in voucher
@@ -1119,6 +1198,16 @@ class FinancialRecordUpdateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
                     self.object.verified_at = None
                     self.object.save()
 
+                    is_tds_rec = bool(self.object.category and self.object.category.name == 'TDS')
+                    is_ded_rec = bool(self.object.category and self.object.category.name in ['Deductions', 'Shortage'])
+
+                    def _item_alloc_val(item):
+                        if is_tds_rec:
+                            return item.get('tds', 0)
+                        if is_ded_rec:
+                            return item.get('deduction', item.get('shortage', 0))
+                        return item.get('payment') if item.get('payment') is not None else item.get('amount')
+
                     # 2. Update Trip Allocations (Delete old ones first)
                     if distribution_json:
                         distribution_data = json.loads(distribution_json)
@@ -1134,9 +1223,9 @@ class FinancialRecordUpdateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
                         queued_trip_ids = set()
                         for item in distribution_data:
                             trip_id = item.get('trip_id')
-                            raw_val = item.get('payment') if item.get('payment') is not None else item.get('amount')
+                            raw_val = _item_alloc_val(item)
                             try:
-                                amount = Decimal(str(raw_val))
+                                amount = Decimal(str(raw_val or 0))
                             except (ValueError, InvalidOperation):
                                 raise ValueError(f"Invalid amount format for trip {trip_id}")
 
@@ -1173,9 +1262,9 @@ class FinancialRecordUpdateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
                         queued_bill_ids = set()
                         for item in bill_data:
                             bill_id = item.get('bill_id')
-                            raw_val = item.get('payment') if item.get('payment') is not None else item.get('amount')
+                            raw_val = _item_alloc_val(item)
                             try:
-                                amount = Decimal(str(raw_val))
+                                amount = Decimal(str(raw_val or 0))
                             except (ValueError, InvalidOperation):
                                 raise ValueError(f"Invalid amount format for bill {bill_id}")
 
