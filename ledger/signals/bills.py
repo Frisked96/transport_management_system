@@ -62,11 +62,11 @@ def update_bill_on_trip_change(sender, instance, **kwargs):
     """
     When a trip is updated, ensure any associated bills are synchronized.
     """
-    if getattr(instance, '_updating_financial_caches', False):
+    if getattr(instance, '_updating_financial_caches', False) or getattr(instance, '_updating_from_vendor_bill', False):
         return
 
-    # Only sync bills if the trip is actually billed
-    if not instance.is_billed:
+    # Only sync bills if the trip is actually billed to customer or vendor
+    if not instance.is_billed and not instance.is_creditor_billed:
         return
 
     # 1. Sync LR No to BillTrip context

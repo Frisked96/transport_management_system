@@ -88,18 +88,21 @@ class PartyDetailView(LoginRequiredMixin, PermissionRequiredMixin, BaseLedgerPer
             'vehicle', 'route', 'party'
         ).prefetch_related(
             'bills',
-            'bills__party'
+            'bills__party',
+            'bills__category'
         ).with_payment_info().with_billing_info().order_by('-date', '-created_at')
 
         billed_filter = self.request.GET.get('billed')
         if billed_filter == 'unbilled':
             if is_creditor:
-                trips_qs = trips_qs.exclude(bills__party=self.object)
+                trips_qs = trips_qs.filter(annotated_is_creditor_billed=False)
             else:
                 trips_qs = trips_qs.filter(annotated_is_billed=False)
+        elif billed_filter == 'customer_billed' and is_creditor:
+            trips_qs = trips_qs.filter(annotated_is_billed=True, annotated_is_creditor_billed=False)
         elif billed_filter == 'billed':
             if is_creditor:
-                trips_qs = trips_qs.filter(bills__party=self.object)
+                trips_qs = trips_qs.filter(annotated_is_creditor_billed=True)
             else:
                 trips_qs = trips_qs.filter(annotated_is_billed=True)
 

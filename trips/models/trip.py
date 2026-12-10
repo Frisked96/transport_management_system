@@ -284,7 +284,6 @@ class Trip(models.Model):
                 ('delivery_location', 'delivery_location'),
                 ('weight', 'weight'),
                 ('rate_per_ton', 'rate_per_ton'),
-                ('vendor_hire_amount', 'vendor_hire_amount'),
                 ('notes', 'notes'),
             ]
             changed_names = []
@@ -300,7 +299,15 @@ class Trip(models.Model):
                     f"Cannot edit {', '.join(changed_names)} for Trip {self.trip_number} as it is already billed. "
                     "Delete the associated bill first to make corrections."
                 )
-        elif not getattr(self, '_syncing_from_lr', False):
+
+        if self.is_creditor_billed and not getattr(self, '_updating_from_vendor_bill', False):
+            if old_instance.vendor_hire_amount != self.vendor_hire_amount:
+                raise ValidationError(
+                    f"Cannot edit Vendor Hire for Trip {self.trip_number} as it is already included in a vendor bill. "
+                    "Edit or delete the vendor bill to make corrections."
+                )
+
+        if not self.is_billed and not getattr(self, '_syncing_from_lr', False):
             active_lr = self.active_lorry_receipt
             if active_lr:
                 if self.lr_source == self.LR_SOURCE_OTHER:
@@ -335,9 +342,15 @@ class Trip(models.Model):
 
     def delete(self, *args, **kwargs):
         """
-        Override delete to set a flag that prevents signals from trying to save 
-        this object after it's gone from the database.
+        Override delete to enforce billing guards and set a flag that prevents
+        signals from trying to save this object after it's gone from the database.
         """
+        if self.pk and self.bills.exists():
+            bill_refs = ", ".join(b.display_invoice_number for b in self.bills.all())
+            raise ValidationError(
+                f"Cannot delete Trip {self.trip_number} because it is linked to bill(s): {bill_refs}. "
+                "Please delete the linked Customer and/or Vendor bill(s) first."
+            )
         self._is_being_deleted = True
         super().delete(*args, **kwargs)
 

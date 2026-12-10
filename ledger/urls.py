@@ -29,6 +29,7 @@ urlpatterns = [
     path('parties/<int:pk>/update/', views.PartyUpdateView.as_view(), name='party-update'),
     path('parties/<int:pk>/delete/', views.PartyDeleteView.as_view(), name='party-delete'),
     path('parties/<int:pk>/statement/', views.party_statement_pdf, name='party-statement-pdf'),
+    path('parties/<int:party_id>/vendor-bill/create/', views.VendorBillCreateView.as_view(), name='vendor-bill-create'),
     path('ajax/get-party-unpaid-trips/', views.get_party_unpaid_trips, name='get-party-unpaid-trips'),
     path('ajax/get-party-unbilled-trips/', views.get_party_unbilled_trips, name='get-party-unbilled-trips'),
     path('ajax/get-party-bills/', views.get_party_bills, name='get-party-bills'),

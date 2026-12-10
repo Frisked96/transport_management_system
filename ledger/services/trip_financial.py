@@ -25,15 +25,15 @@ class TripFinancialService:
 
         if trip.is_billed:
             bill = trip.associated_bill
-            accruals = list(
+            cust_accruals = list(
                 FinancialRecord.all_objects.filter(
                     associated_trip=trip,
                     record_type=FinancialRecord.RECORD_TYPE_INVOICE,
                     is_deleted=False,
-                ).select_related('voucher')
+                ).exclude(category__name='Lorry Hire').select_related('voucher')
             )
             newly_handed_off_ids = [
-                r.pk for r in accruals if r.superseded_by_bill_id != (bill.pk if bill else None)
+                r.pk for r in cust_accruals if r.superseded_by_bill_id != (bill.pk if bill else None)
             ]
             if newly_handed_off_ids and bill:
                 FinancialRecord.all_objects.filter(pk__in=newly_handed_off_ids).update(
@@ -48,11 +48,37 @@ class TripFinancialService:
                 ).select_related('voucher').first()
                 bill_voucher = bill_rec.voucher if bill_rec else None
 
-            touched_vouchers = {r.voucher for r in accruals if r.voucher_id}
+            touched_vouchers = {r.voucher for r in cust_accruals if r.voucher_id}
             if bill_voucher and touched_vouchers:
                 bill_voucher.source_vouchers.add(*touched_vouchers)
             for tv in touched_vouchers:
                 tv.update_totals()
+
+            # Vendor (Lorry Hire) accrual handling when trip is customer-billed
+            if trip.is_creditor_billed:
+                cr_bill = trip.creditor_bill
+                vendor_accruals = list(
+                    FinancialRecord.all_objects.filter(
+                        associated_trip=trip,
+                        record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                        category__name='Lorry Hire',
+                        is_deleted=False,
+                    ).select_related('voucher')
+                )
+                cr_handoff_ids = [
+                    r.pk for r in vendor_accruals if r.superseded_by_bill_id != (cr_bill.pk if cr_bill else None)
+                ]
+                if cr_handoff_ids and cr_bill:
+                    FinancialRecord.all_objects.filter(pk__in=cr_handoff_ids).update(
+                        superseded_by_bill=cr_bill
+                    )
+                for r in vendor_accruals:
+                    if r.voucher_id:
+                        r.voucher.update_totals()
+                return
+
+            # Trip is NOT creditor-billed: ensure vendor Lorry Hire accrual is active & synced
+            TripFinancialService._sync_vendor_hire_accrual(trip)
             return
 
         if not trip.party:
@@ -172,12 +198,80 @@ class TripFinancialService:
             )
 
         # Vendor hire accrual for attached vehicles
-        if (trip.vehicle and trip.vehicle.is_attached and 
-            trip.vehicle.vendor and trip.vendor_hire_amount > 0):
+        TripFinancialService._sync_vendor_hire_accrual(trip, voucher=voucher)
+
+    @staticmethod
+    def _sync_vendor_hire_accrual(trip, voucher=None):
+        """
+        Ensure vendor Lorry Hire accrual for an attached-vehicle trip (when not creditor-billed)
+        is active and matches trip.vendor_hire_amount.
+        """
+        from ledger.models import FinancialRecord, FinancialVoucher, TransactionCategory
+        from ledger.services import VoucherService
+
+        account = getattr(trip, 'effective_company_account', None)
+        if account is None and trip.vehicle and trip.vehicle.company_account_id:
+            account = trip.vehicle.company_account
+        trip_date = trip.date or get_local_date()
+        user = trip.created_by or getattr(trip, '_current_user', None)
+
+        if (trip.vehicle and trip.vehicle.is_attached and
+                trip.vehicle.vendor and trip.vendor_hire_amount > 0):
             lorry_hire_cat, _ = TransactionCategory.objects.get_or_create(
                 name='Lorry Hire',
                 defaults={'type': TransactionCategory.TYPE_EXPENSE}
             )
+            # Reactivate any superseded/soft-deleted vendor Lorry Hire accrual on this trip
+            reactivate_vendor_qs = FinancialRecord.all_objects.filter(
+                associated_trip=trip,
+                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                category=lorry_hire_cat,
+            ).filter(
+                Q(superseded_by_bill__isnull=False) | Q(is_deleted=True)
+            )
+            if reactivate_vendor_qs.exists():
+                reactivate_vendor_qs.update(
+                    superseded_by_bill=None,
+                    is_deleted=False,
+                    deleted_at=None,
+                    deleted_by=None,
+                    deletion_reason='',
+                )
+
+            existing_vendor_rec = FinancialRecord.all_objects.filter(
+                associated_trip=trip,
+                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                party=trip.vehicle.vendor,
+                category=lorry_hire_cat,
+            ).select_related('voucher').first()
+
+            if voucher is None:
+                if existing_vendor_rec and existing_vendor_rec.voucher:
+                    voucher = existing_vendor_rec.voucher
+                else:
+                    cust_rec = FinancialRecord.all_objects.filter(
+                        associated_trip=trip,
+                        record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                    ).exclude(category=lorry_hire_cat).select_related('voucher').first()
+                    if cust_rec and cust_rec.voucher:
+                        voucher = cust_rec.voucher
+                    else:
+                        voucher = VoucherService.create_voucher(
+                            date=trip_date,
+                            voucher_type=FinancialVoucher.VOUCHER_TYPE_TRIP_ACCRUAL,
+                            created_by=user,
+                            party=trip.party,
+                            account=account,
+                            description=f"Trip #{trip.trip_number} Accrual"
+                        )
+
+            if voucher.verification_status == FinancialVoucher.STATUS_DELETED:
+                voucher.verification_status = FinancialVoucher.STATUS_PENDING
+                voucher.deleted_by = None
+                voucher.deleted_at = None
+                voucher.deletion_reason = ''
+                voucher.save(update_fields=['verification_status', 'deleted_by', 'deleted_at', 'deletion_reason'])
+
             FinancialRecord.objects.update_or_create(
                 associated_trip=trip,
                 record_type=FinancialRecord.RECORD_TYPE_INVOICE,
@@ -193,8 +287,8 @@ class TripFinancialService:
                     'verification_status': FinancialVoucher.STATUS_PENDING,
                 }
             )
+            voucher.update_totals()
         else:
-            # Clean up any stale vendor hire accruals if vehicle is no longer attached
             lorry_hire_cat = TransactionCategory.objects.filter(
                 name='Lorry Hire'
             ).first()
@@ -204,8 +298,8 @@ class TripFinancialService:
                     record_type=FinancialRecord.RECORD_TYPE_INVOICE,
                     category=lorry_hire_cat
                 ).delete()
-
-        voucher.update_totals()
+            if voucher:
+                voucher.update_totals()
 
     @staticmethod
     def update_trip_financial_caches(trip, bill_pool_cache=None):

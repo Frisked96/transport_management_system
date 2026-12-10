@@ -48,14 +48,19 @@
     <div class="flex items-center gap-3">
         {% if bill.is_creditor_bill %}
             {% if perms.ledger.change_bill %}
-            <a href="{% url 'vendor-bill-update' bill.pk %}" class="px-4 py-2 border border-emerald-300 rounded-md bg-emerald-50 text-emerald-800 text-sm font-bold hover:bg-emerald-100 transition-colors" title="Update Vendor Bill Number and Date">
-                <i class="fa-regular fa-pen-to-square mr-2"></i>Update Vendor Bill
+            <a href="{% url 'vendor-bill-update' bill.pk %}" class="px-4 py-2 border border-emerald-300 rounded-md bg-emerald-50 text-emerald-800 text-sm font-bold hover:bg-emerald-100 transition-colors" title="Update Vendor Bill">
+                <i class="fa-regular fa-pen-to-square mr-2"></i>{% if bill.customer_bill %}Update Vendor Bill{% else %}Edit Vendor Bill{% endif %}
             </a>
             {% if bill.customer_bill %}
             <a href="{% url 'bill-detail' bill.customer_bill.pk %}" class="px-4 py-2 border border-slate-300 rounded-md bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 transition-colors" title="View Customer Invoice">
                 <i class="fa-regular fa-file-invoice mr-2"></i>Customer Invoice
             </a>
             {% endif %}
+            {% endif %}
+            {% if perms.ledger.delete_bill %}
+            <a href="{% url 'bill-delete' bill.pk %}" class="px-4 py-2 border border-rose-200 rounded-md bg-rose-50 text-rose-700 text-sm font-bold hover:bg-rose-100 transition-colors">
+                <i class="fa-solid fa-trash-can mr-2"></i>Delete
+            </a>
             {% endif %}
         {% else %}
             {% if perms.ledger.change_bill %}

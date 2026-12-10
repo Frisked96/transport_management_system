@@ -121,9 +121,21 @@ class TripForm(forms.ModelForm):
 
             if self.instance.is_billed:
                 for field_name, field in self.fields.items():
+                    if field_name == 'vendor_hire_amount' and not self.instance.is_creditor_billed:
+                        continue
                     field.disabled = True
                     if field_name in ['party', 'rate_per_ton', 'gst_type_snapshot']:
                         field.help_text = f"{field.label} cannot be changed because this trip is already billed. Delete the associated bill first."
+                if self.instance.is_creditor_billed and 'vendor_hire_amount' in self.fields:
+                    self.fields['vendor_hire_amount'].disabled = True
+                    self.fields['vendor_hire_amount'].help_text = (
+                        "Vendor Hire cannot be changed because this trip is included in a vendor bill."
+                    )
+            elif self.instance.is_creditor_billed and 'vendor_hire_amount' in self.fields:
+                self.fields['vendor_hire_amount'].disabled = True
+                self.fields['vendor_hire_amount'].help_text = (
+                    "Vendor Hire cannot be changed because this trip is included in a vendor bill."
+                )
             elif self.instance.active_lorry_receipt:
                 lr_num = self.instance.active_lorry_receipt.lr_number
                 for field_name in ('lr_source', 'lr_no', 'company_account'):

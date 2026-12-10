@@ -125,6 +125,11 @@ class Bill(models.Model):
     discount = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name="Discount")
     discount_label = models.CharField(max_length=50, blank=True, default="Discount", verbose_name="Discount Label")
     use_roundoff = models.BooleanField(default=True, verbose_name="Use Round Off")
+    auto_generate_creditor_bill = models.BooleanField(
+        default=True,
+        verbose_name="Auto-generate Vendor Bill",
+        help_text="Automatically generate linked Creditor/Vendor Bills for attached vehicle trips."
+    )
 
     # Cached Financial Fields
     subtotal_cached = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name='Subtotal (Cached)')
@@ -191,7 +196,13 @@ class Bill(models.Model):
                     self.bill_number = candidate_no
         elif self.party and self.party.party_type == Party.TYPE_CREDITOR:
             if not self.bill_number:
-                self.bill_number = f"CR-{self.pk or 'NEW'}"
+                from ledger.models import Sequence
+                while True:
+                    seq = Sequence.next_value(f"vendor_bill_{self.party_id}")
+                    candidate_no = f"CR-{self.party_id}-{seq:04d}"
+                    if not Bill.objects.filter(bill_number=candidate_no).exclude(pk=self.pk).exists():
+                        self.bill_number = candidate_no
+                        break
         elif self.issuer:
             if not self.bill_no:
                 self.bill_no = self.get_next_available_no(self.issuer, self.date, self.category)
@@ -289,14 +300,27 @@ class Bill(models.Model):
                     cb.delete()
 
                 affected_trips = list(self.trips.all())
+                is_creditor = self.is_creditor_bill
+                cust_bill_id = self.customer_bill_id
 
                 # Unsupersede any handed-off trip accruals linked to this bill
                 # and clear source_vouchers links on the deleted bill's voucher.
+                from django.db.models import Q
+                superseded_q = Q(superseded_by_bill=self)
+                if is_creditor and affected_trips and party:
+                    superseded_q |= Q(
+                        associated_trip__in=affected_trips,
+                        party=party,
+                        category__name='Lorry Hire',
+                        superseded_by_bill__isnull=False,
+                    )
                 superseded_records = list(
-                    FinancialRecord.all_objects.filter(superseded_by_bill=self).select_related('voucher')
+                    FinancialRecord.all_objects.filter(superseded_q).select_related('voucher')
                 )
                 if superseded_records:
-                    FinancialRecord.all_objects.filter(superseded_by_bill=self).update(superseded_by_bill=None)
+                    FinancialRecord.all_objects.filter(
+                        pk__in=[r.pk for r in superseded_records]
+                    ).update(superseded_by_bill=None)
                     source_vouchers = {r.voucher for r in superseded_records if r.voucher_id}
                     bill_voucher_ids = list(
                         FinancialRecord.all_objects.filter(
@@ -305,7 +329,7 @@ class Bill(models.Model):
                             voucher__isnull=False,
                         ).values_list('voucher_id', flat=True).distinct()
                     )
-                    if bill_voucher_ids and source_vouchers:
+                    if bill_voucher_ids and source_vouchers and not cust_bill_id:
                         from ledger.models import FinancialVoucher
                         for bv in FinancialVoucher.objects.filter(pk__in=bill_voucher_ids):
                             bv.source_vouchers.remove(*source_vouchers)

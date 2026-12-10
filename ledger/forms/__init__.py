@@ -9,7 +9,7 @@ from .records import (
 )
 from .parties import PartyForm
 from .company import CompanyAccountForm
-from .bills import BillForm, VendorBillUpdateForm
+from .bills import BillForm, VendorBillUpdateForm, VendorBillBookingForm
 from .toll import (
     TollAccountForm,
     TollRechargeForm,
@@ -27,6 +27,7 @@ __all__ = [
     'CompanyAccountForm',
     'BillForm',
     'VendorBillUpdateForm',
+    'VendorBillBookingForm',
     'TollAccountForm',
     'TollRechargeForm',
     'TollEntryForm',

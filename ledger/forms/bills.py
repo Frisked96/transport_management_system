@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 from django import forms
 from django.db import models, transaction
 
-from ledger.models import Bill, BillTrip, BillItem, CompanyAccount, TransactionCategory
+from ledger.models import Bill, BillTrip, BillItem, CompanyAccount, TransactionCategory, Party
 from ledger.utils import sort_trips_for_bill_generation, parse_numeric_lr
 from trips.models import Trip
 from fleet.models import Vehicle
@@ -48,6 +48,7 @@ class BillForm(forms.ModelForm):
             'gst_rate',
             'gst_type',
             'use_roundoff',
+            'auto_generate_creditor_bill',
             'trips',
             'trips_data',
             'items_data'
@@ -75,6 +76,7 @@ class BillForm(forms.ModelForm):
                 'maxlength': '50',
             }),
             'use_roundoff': forms.CheckboxInput(attrs={'id': 'id_use_roundoff', 'class': 'w-4 h-4 text-emerald-600 border-slate-300 rounded focus:ring-emerald-500'}),
+            'auto_generate_creditor_bill': forms.CheckboxInput(attrs={'id': 'id_auto_generate_creditor_bill', 'class': 'w-4 h-4 text-amber-600 border-amber-300 rounded focus:ring-amber-500'}),
         }
 
     def __init__(self, *args, **kwargs):
@@ -82,7 +84,7 @@ class BillForm(forms.ModelForm):
 
         # Apply Tailwind classes
         for name, field in self.fields.items():
-            if name not in ['trips', 'trips_data', 'items_data', 'prefix', 'bill_no', 'date']:
+            if name not in ['trips', 'trips_data', 'items_data', 'prefix', 'bill_no', 'date', 'use_roundoff', 'auto_generate_creditor_bill']:
                 field.widget.attrs.update({'class': 'block w-full px-3 py-2 border border-slate-300 rounded-md text-sm shadow-sm focus:ring-emerald-500 focus:border-emerald-500 bg-white'})
 
         # Filter categories for standard invoices
@@ -449,6 +451,230 @@ class VendorBillUpdateForm(forms.ModelForm):
 
             if instance.party:
                 instance.party.refresh_balance()
+            return instance
+
+
+class VendorBillBookingForm(forms.ModelForm):
+    """
+    Bill-booking-style form for creating and editing standalone Vendor (Creditor) Bills.
+    Supports selecting trips, editing per-trip vendor hire amount / rate, LR No., and discount.
+    """
+    trips_data = forms.CharField(widget=forms.HiddenInput(), required=False)
+
+    class Meta:
+        model = Bill
+        fields = [
+            'issuer',
+            'date',
+            'creditor_invoice_number',
+            'gst_rate',
+            'gst_type',
+            'use_roundoff',
+            'discount',
+            'discount_label',
+            'trips_data',
+        ]
+        widgets = {
+            'date': forms.DateInput(attrs={'type': 'date', 'id': 'id_date'}),
+            'creditor_invoice_number': forms.TextInput(attrs={
+                'id': 'id_creditor_invoice_number',
+                'placeholder': 'e.g. VEND-INV-001 (Optional)',
+            }),
+            'discount': forms.NumberInput(attrs={'step': '0.01', 'id': 'id_discount'}),
+            'discount_label': forms.TextInput(attrs={
+                'id': 'id_discount_label',
+                'list': 'discountLabelSuggestions',
+                'placeholder': 'e.g. Discount, Shortage',
+                'maxlength': '50',
+            }),
+            'use_roundoff': forms.CheckboxInput(attrs={
+                'id': 'id_use_roundoff',
+                'class': 'w-4 h-4 text-emerald-600 border-slate-300 rounded focus:ring-emerald-500'
+            }),
+        }
+        labels = {
+            'issuer': 'Company Account (Billed To Firm)',
+            'date': 'Vendor Bill Date',
+            'creditor_invoice_number': 'Vendor Invoice Number',
+        }
+
+    def __init__(self, *args, vendor=None, available_trips=None, **kwargs):
+        self.vendor = vendor
+        self.available_trips = list(available_trips) if available_trips is not None else []
+        super().__init__(*args, **kwargs)
+
+        for name, field in self.fields.items():
+            if name not in ['trips_data', 'use_roundoff']:
+                field.widget.attrs.update({
+                    'class': 'block w-full px-3 py-2 border border-slate-300 rounded-md text-sm shadow-sm focus:ring-emerald-500 focus:border-emerald-500 bg-white'
+                })
+
+        self.fields['issuer'].required = True
+        self.fields['issuer'].queryset = CompanyAccount.objects.all().order_by('name')
+        if not self.instance.pk and not self.is_bound:
+            if not self.initial.get('issuer') and CompanyAccount.objects.count() == 1:
+                self.fields['issuer'].initial = CompanyAccount.objects.first().pk
+
+        self.fields['discount'].required = False
+        self.fields['discount_label'].required = False
+        self.fields['creditor_invoice_number'].required = False
+
+        if self.instance and self.instance.pk and not self.is_bound:
+            existing_entries = []
+            for bt in self.instance.bill_trips.select_related('trip').all():
+                existing_entries.append({
+                    'trip_id': bt.trip_id,
+                    'lr_no': bt.lr_no or (bt.trip.lr_no if bt.trip else '') or '',
+                    'vendor_hire_amount': str(bt.trip.vendor_hire_amount or Decimal('0.00')),
+                    'discount': str(bt.discount or Decimal('0.00')),
+                })
+            self.fields['trips_data'].initial = json.dumps(existing_entries)
+
+    def clean_discount(self):
+        val = self.cleaned_data.get('discount')
+        return Decimal('0.00') if (val is None or val == '') else val
+
+    def clean_discount_label(self):
+        val = (self.cleaned_data.get('discount_label') or '').strip()
+        return val or 'Discount'
+
+    def clean(self):
+        cleaned_data = super().clean()
+        trips_data_raw = cleaned_data.get('trips_data') or '[]'
+        try:
+            parsed = json.loads(trips_data_raw)
+        except (json.JSONDecodeError, TypeError):
+            raise forms.ValidationError("Invalid trip selection data submitted.")
+
+        if not isinstance(parsed, list) or len(parsed) == 0:
+            raise forms.ValidationError("Please select at least one trip for this vendor bill.")
+
+        parsed_entries = []
+        seen_ids = set()
+        for item in parsed:
+            if not isinstance(item, dict):
+                continue
+            try:
+                trip_id = int(item.get('trip_id'))
+            except (TypeError, ValueError):
+                raise forms.ValidationError("Invalid trip ID in selection.")
+            if trip_id in seen_ids:
+                continue
+            seen_ids.add(trip_id)
+
+            try:
+                hire_amt = Decimal(str(item.get('vendor_hire_amount') if item.get('vendor_hire_amount') not in (None, '') else '0'))
+                disc_amt = Decimal(str(item.get('discount') if item.get('discount') not in (None, '') else '0'))
+            except (InvalidOperation, ValueError):
+                raise forms.ValidationError("Invalid numeric rate, hire amount, or discount entered.")
+
+            if hire_amt < 0 or disc_amt < 0:
+                raise forms.ValidationError("Vendor hire amount and discount cannot be negative.")
+
+            parsed_entries.append({
+                'trip_id': trip_id,
+                'lr_no': (item.get('lr_no') or '').strip(),
+                'vendor_hire_amount': hire_amt.quantize(Decimal('0.01')),
+                'discount': disc_amt.quantize(Decimal('0.01')),
+            })
+
+        if not parsed_entries:
+            raise forms.ValidationError("Please select at least one trip for this vendor bill.")
+
+        trip_ids = [e['trip_id'] for e in parsed_entries]
+        trips_qs = Trip.objects.filter(
+            pk__in=trip_ids,
+            vehicle__vendor=self.vendor
+        ).select_related('vehicle', 'party', 'route')
+        trips_map = {t.pk: t for t in trips_qs}
+
+        if len(trips_map) != len(trip_ids):
+            raise forms.ValidationError("One or more selected trips do not belong to this vendor.")
+
+        # Verify none of the selected trips belong to a different creditor bill
+        conflicting_qs = Bill.objects.filter(
+            trips__in=trip_ids
+        ).filter(
+            models.Q(customer_bill__isnull=False) |
+            models.Q(category__name='Lorry Hire') |
+            models.Q(party__party_type=Party.TYPE_CREDITOR)
+        )
+        if self.instance and self.instance.pk:
+            conflicting_qs = conflicting_qs.exclude(pk=self.instance.pk)
+
+        if conflicting_qs.exists():
+            raise forms.ValidationError("One or more selected trips are already included in another vendor bill.")
+
+        for entry in parsed_entries:
+            entry['trip'] = trips_map[entry['trip_id']]
+
+        if cleaned_data.get('gst_type') == Bill.GST_TYPE_NONE:
+            cleaned_data['gst_rate'] = Bill.GST_RATE_0
+
+        cleaned_data['_parsed_trips'] = parsed_entries
+        return cleaned_data
+
+    def save(self, commit=True):
+        instance = super().save(commit=False)
+        instance.party = self.vendor
+        instance.bill_type = Bill.TYPE_TRIP
+        instance.customer_bill = None
+        instance.creditor_invoice_date = instance.date
+
+        lorry_hire_cat, _ = TransactionCategory.objects.get_or_create(
+            name='Lorry Hire',
+            defaults={'type': TransactionCategory.TYPE_EXPENSE}
+        )
+        instance.category = lorry_hire_cat
+
+        if commit:
+            from ledger.services import TripFinancialService
+            with transaction.atomic():
+                instance._suppress_billtrip_sync = True
+                instance.save()
+
+                parsed_entries = self.cleaned_data.get('_parsed_trips', [])
+                selected_trips = [e['trip'] for e in parsed_entries]
+                selected_ids = [t.pk for t in selected_trips]
+
+                # Capture removed trips before deleting their BillTrip rows
+                removed_trips = list(
+                    Trip.objects.filter(
+                        bill_trips__bill=instance
+                    ).exclude(pk__in=selected_ids)
+                )
+                instance.bill_trips.exclude(trip_id__in=selected_ids).delete()
+
+                # Update trip.vendor_hire_amount if modified and create/update BillTrip rows
+                for entry in parsed_entries:
+                    trip = entry['trip']
+                    new_hire = entry['vendor_hire_amount']
+                    lr_no = entry['lr_no'] or trip.lr_no or ''
+
+                    if (trip.vendor_hire_amount or Decimal('0.00')) != new_hire:
+                        trip._updating_from_vendor_bill = True
+                        trip.vendor_hire_amount = new_hire
+                        trip.save(update_fields=['vendor_hire_amount'])
+                        if hasattr(trip, '_updating_from_vendor_bill'):
+                            del trip._updating_from_vendor_bill
+
+                    BillTrip.objects.update_or_create(
+                        bill=instance,
+                        trip=trip,
+                        defaults={
+                            'lr_no': lr_no,
+                            'discount': entry['discount'],
+                        }
+                    )
+
+                instance._suppress_billtrip_sync = False
+                instance.update_financial_caches()
+                instance.sync_to_ledger()
+
+                for removed_trip in removed_trips:
+                    TripFinancialService.sync_trip_accrual(removed_trip)
+
+        return instance
 
         return instance
 

@@ -169,11 +169,12 @@ class TripDetailView(LoginRequiredMixin, BaseTripPermissionMixin, DetailView):
         We avoid complex annotations (with_payment_info) and use prefetching instead.
         """
         return self.get_queryset_for_user().select_related(
-            'vehicle', 'vehicle__company_account', 'party', 'driver', 'route', 'company_account'
+            'vehicle', 'vehicle__company_account', 'vehicle__vendor', 'party', 'driver', 'route', 'company_account'
         ).prefetch_related(
             'lorry_receipts',
             'lorry_receipts__company_account',
             'bills',
+            'bills__party',
             'bills__category',
             'bills__financial_records',
             'bills__financial_records__category',
@@ -436,22 +437,39 @@ class TripDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView):
     
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        routes = Route.objects.all().values('id', 'default_rate', 'route_type')
-        context['route_rates'] = {str(r['id']): float(r['default_rate'] or 0) for r in routes}
-        route_gst_types = {}
-        for r in routes:
-            if r['route_type'] == 'intra':
-                route_gst_types[str(r['id'])] = 'IGST'
-            elif r['route_type'] == 'none':
-                route_gst_types[str(r['id'])] = 'NONE'
-            else:
-                route_gst_types[str(r['id'])] = 'GST'
-        context['route_gst_types'] = route_gst_types
+        trip = self.get_object()
+        context['blocking_bills'] = list(
+            trip.bills.select_related('party', 'category').order_by('customer_bill_id', 'date')
+        )
         return context
 
     def get_success_url(self):
         return reverse_lazy('trip-list')
-    
+
+    def _block_if_billed(self, trip):
+        blocking_bills = list(trip.bills.select_related('party', 'category'))
+        if blocking_bills:
+            bill_refs = ", ".join(b.display_invoice_number for b in blocking_bills)
+            messages.error(
+                self.request,
+                f"Cannot delete Trip {trip.trip_number} because it is linked to bill(s): {bill_refs}. "
+                "Please delete the linked Customer and/or Vendor bill(s) first."
+            )
+            return redirect('trip-detail', pk=trip.pk)
+        return None
+
+    def form_valid(self, form):
+        self.object = self.get_object()
+        blocked_resp = self._block_if_billed(self.object)
+        if blocked_resp is not None:
+            return blocked_resp
+        messages.success(self.request, 'Trip deleted successfully!')
+        return super().form_valid(form)
+
     def delete(self, request, *args, **kwargs):
+        self.object = self.get_object()
+        blocked_resp = self._block_if_billed(self.object)
+        if blocked_resp is not None:
+            return blocked_resp
         messages.success(self.request, 'Trip deleted successfully!')
         return super().delete(request, *args, **kwargs)

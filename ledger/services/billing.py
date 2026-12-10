@@ -93,18 +93,35 @@ class BillingService:
                         description=f"Bill #{bill.bill_number or 'Draft'}"
                     )
 
-            # Case A: If this bill is a Creditor Bill or Creditor Debit Note (linked to a customer bill)
-            if bill.customer_bill:
+            # Case A: If this bill is a Creditor Bill or Creditor Debit Note (linked or standalone)
+            if bill.customer_bill or bill.is_creditor_bill:
                 cat = bill.category or lorry_hire_cat
                 inv_disp = bill.creditor_invoice_number or bill.bill_number or 'Pending'
-                cust_ref = bill.customer_bill.bill_number or f"Draft-{bill.customer_bill.pk}"
-                if cat.name == 'Debit Note':
-                    parent_ref = bill.original_bill.bill_number if bill.original_bill else cust_ref
-                    desc = f"Debit Note #{inv_disp} (Against Bill {parent_ref})"
-                    if bill.item_type:
-                        desc += f": {bill.item_type}"
+                if bill.customer_bill:
+                    cust_ref = bill.customer_bill.bill_number or f"Draft-{bill.customer_bill.pk}"
+                    if cat.name == 'Debit Note':
+                        parent_ref = bill.original_bill.bill_number if bill.original_bill else cust_ref
+                        desc = f"Debit Note #{inv_disp} (Against Bill {parent_ref})"
+                        if bill.item_type:
+                            desc += f": {bill.item_type}"
+                    else:
+                        desc = f"Lorry Hire Inv #{inv_disp} (Against Bill {cust_ref})"
                 else:
-                    desc = f"Lorry Hire Inv #{inv_disp} (Against Bill {cust_ref})"
+                    if cat.name in ['Credit Note', 'Debit Note']:
+                        against_info = ""
+                        if bill.original_bill:
+                            against_info = f"Against Invoice {bill.original_bill.display_invoice_number}: "
+                        elif bill.manual_original_bill_number:
+                            against_info = f"Against Invoice {bill.manual_original_bill_number}: "
+                        desc = f"{against_info}{cat.name} #{inv_disp}"
+                        if bill.item_type:
+                            desc += f": {bill.item_type}"
+                    elif bill.bill_type == Bill.TYPE_TRIP:
+                        desc = f"Vendor Bill #{inv_disp} ({bill.trips.count()} trips)"
+                    else:
+                        desc = f"Vendor Bill #{inv_disp}"
+                        if bill.item_type:
+                            desc += f": {bill.item_type}"
 
                 FinancialRecord.objects.update_or_create(
                     associated_bill=bill,
@@ -121,6 +138,64 @@ class BillingService:
                         'verification_status': FinancialVoucher.STATUS_PENDING,
                     }
                 )
+
+                # For standalone trip-based creditor bills, hand off vendor Lorry Hire trip accruals
+                if not bill.customer_bill and bill.bill_type == Bill.TYPE_TRIP:
+                    stale_handed_off = list(
+                        FinancialRecord.all_objects.filter(
+                            superseded_by_bill=bill,
+                            is_deleted=False,
+                        ).exclude(associated_trip__in=bill.trips.all()).select_related('associated_trip', 'voucher')
+                    )
+                    if stale_handed_off:
+                        FinancialRecord.all_objects.filter(
+                            pk__in=[r.pk for r in stale_handed_off]
+                        ).update(superseded_by_bill=None)
+                        for r in stale_handed_off:
+                            if r.voucher_id:
+                                voucher.source_vouchers.remove(r.voucher)
+                                r.voucher.update_totals()
+                            if r.associated_trip:
+                                TripFinancialService.sync_trip_accrual(r.associated_trip)
+
+                    vendor_accruals = list(
+                        FinancialRecord.all_objects.filter(
+                            associated_trip__in=bill.trips.all(),
+                            record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                            party=bill.party,
+                            category=lorry_hire_cat,
+                            is_deleted=False,
+                        ).select_related('voucher')
+                    )
+                    newly_handed_off_ids = [r.pk for r in vendor_accruals if r.superseded_by_bill_id != bill.pk]
+                    if newly_handed_off_ids:
+                        FinancialRecord.all_objects.filter(pk__in=newly_handed_off_ids).update(
+                            superseded_by_bill=bill
+                        )
+                    source_trip_vouchers = {r.voucher for r in vendor_accruals if r.voucher_id}
+                    voucher.source_vouchers.set(source_trip_vouchers)
+                    if source_trip_vouchers:
+                        actor = bill.created_by.username if bill.created_by else 'System'
+                        for tv in source_trip_vouchers:
+                            already_logged = any(
+                                ev.get('action') == 'handed_off_to_bill'
+                                and ev.get('bill_id') == bill.pk
+                                and ev.get('bill_voucher') == voucher.voucher_number
+                                for ev in (tv.audit_log or [])
+                            )
+                            if not already_logged:
+                                tv.audit_log = list(tv.audit_log or []) + [{
+                                    'timestamp': get_local_iso_timestamp(),
+                                    'action': 'handed_off_to_bill',
+                                    'user': actor,
+                                    'bill_id': bill.pk,
+                                    'bill_number': inv_disp,
+                                    'bill_voucher': voucher.voucher_number,
+                                    'summary': f"Vendor hire billed under Vendor Bill {inv_disp} (Voucher {voucher.voucher_number})"
+                                }]
+                                tv.save(update_fields=['audit_log'])
+                            tv.update_totals()
+
                 voucher.update_totals()
                 if bill.original_bill:
                     BillingService.update_bill_financial_caches(bill.original_bill)
@@ -239,14 +314,15 @@ class BillingService:
             if bill.bill_type != Bill.TYPE_TRIP:
                 return
 
-            # 2. Hand off individual trip accruals (both customer and vendor) to this Bill
+            # 2. Hand off individual CUSTOMER trip accruals to this Bill
             # without soft-deleting their trip_accrual vouchers.
+            # Vendor (Lorry Hire) accruals are only superseded by a Creditor Bill.
             trip_accruals = list(
                 FinancialRecord.all_objects.filter(
                     associated_trip__in=bill.trips.all(),
                     record_type=FinancialRecord.RECORD_TYPE_INVOICE,
                     is_deleted=False,
-                ).select_related('voucher')
+                ).exclude(category=lorry_hire_cat).select_related('voucher')
             )
             newly_handed_off_ids = [r.pk for r in trip_accruals if r.superseded_by_bill_id != bill.pk]
             if newly_handed_off_ids:
@@ -286,12 +362,36 @@ class BillingService:
                 category=lorry_hire_cat
             ).delete()
 
-            # 3. Create or update linked Creditor Bills for attached vehicles
+            # 3. Create or update linked Creditor Bills for attached vehicles (if enabled)
+            if not bill.auto_generate_creditor_bill:
+                for stale_cb in list(bill.creditor_bills.all()):
+                    stale_cb.delete()
+                # Ensure vendor Lorry Hire accruals on these trips are not stuck superseded by customer bill
+                stale_vendor_accruals = FinancialRecord.all_objects.filter(
+                    associated_trip__in=bill.trips.all(),
+                    record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                    category=lorry_hire_cat,
+                    superseded_by_bill=bill,
+                )
+                if stale_vendor_accruals.exists():
+                    stale_vendor_accruals.update(superseded_by_bill=None)
+                for t in bill.trips.select_related('vehicle__vendor').all():
+                    if t.vehicle and t.vehicle.is_attached and t.vehicle.vendor and not t.is_creditor_billed:
+                        TripFinancialService.sync_trip_accrual(t)
+                return
+
             vendor_trips = defaultdict(list)
             for trip in bill.trips.select_related('vehicle__vendor').all():
                 if (trip.vehicle and trip.vehicle.is_attached and 
                     trip.vehicle.vendor and trip.vendor_hire_amount > 0):
-                    vendor_trips[trip.vehicle.vendor].append(trip)
+                    # Skip trips already covered by a separate/standalone vendor bill
+                    has_separate_vendor_bill = Bill.objects.filter(
+                        trips=trip
+                    ).filter(
+                        Q(party=trip.vehicle.vendor) | Q(category__name='Lorry Hire')
+                    ).exclude(customer_bill=bill).exists()
+                    if not has_separate_vendor_bill:
+                        vendor_trips[trip.vehicle.vendor].append(trip)
 
             # Remove stale creditor bills if vendors were removed
             current_vendor_pks = [v.pk for v in vendor_trips.keys()]
@@ -365,6 +465,27 @@ class BillingService:
 
                 # Recalculate creditor bill caches
                 BillingService.update_bill_financial_caches(creditor_bill)
+
+                # Hand off vendor Lorry Hire trip accruals specifically to this creditor_bill
+                vendor_accruals = list(
+                    FinancialRecord.all_objects.filter(
+                        associated_trip__in=trips_list,
+                        record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                        party=vendor,
+                        category=lorry_hire_cat,
+                        is_deleted=False,
+                    ).select_related('voucher')
+                )
+                vendor_handoff_ids = [r.pk for r in vendor_accruals if r.superseded_by_bill_id != creditor_bill.pk]
+                if vendor_handoff_ids:
+                    FinancialRecord.all_objects.filter(pk__in=vendor_handoff_ids).update(
+                        superseded_by_bill=creditor_bill
+                    )
+                vendor_source_vouchers = {r.voucher for r in vendor_accruals if r.voucher_id}
+                if vendor_source_vouchers:
+                    voucher.source_vouchers.add(*vendor_source_vouchers)
+                    for tv in vendor_source_vouchers:
+                        tv.update_totals()
 
                 # Create or update consolidated financial record for vendor
                 inv_disp = creditor_bill.creditor_invoice_number or creditor_bill.bill_number or 'Pending'

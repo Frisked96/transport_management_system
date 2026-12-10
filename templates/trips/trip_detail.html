@@ -64,7 +64,7 @@
                 <i class="fa-solid fa-file-circle-plus mr-2"></i>Generate LR Slip
             </a>
             {% endif %}
-            {% if not trip.annotated_is_billed and perms.ledger.add_financialrecord %}
+            {% if not trip.is_billed and perms.ledger.add_financialrecord %}
             <a href="{% url 'bill-create' %}?party={{ trip.party.pk }}&trip_ids={{ trip.pk }}" class="px-4 py-2 bg-emerald-600 text-white rounded-md text-sm font-bold hover:bg-emerald-700 shadow-sm transition-colors">
                 <i class="fa-solid fa-file-invoice mr-2"></i>Generate Bill
             </a>
@@ -83,13 +83,16 @@
             </h2>
             <div class="flex gap-2">
                 <span class="px-2 py-0.5 rounded text-[9px] sm:text-[10px] font-black uppercase tracking-widest
-                    {% if trip.annotated_status == 'Paid' %}bg-emerald-500 text-white
-                    {% elif trip.annotated_status == 'Partially Paid' %}bg-amber-500 text-white
+                    {% if trip.payment_status == 'Paid' %}bg-emerald-500 text-white
+                    {% elif trip.payment_status == 'Partially Paid' %}bg-amber-500 text-white
                     {% else %}bg-slate-500 text-white{% endif %}">
-                    {{ trip.annotated_status }}
+                    {{ trip.payment_status }}
                 </span>
-                {% if trip.annotated_is_billed %}
-                <span class="px-2 py-0.5 rounded text-[9px] sm:text-[10px] font-black uppercase tracking-widest bg-blue-500 text-white">Billed</span>
+                {% if trip.is_billed %}
+                <span class="px-2 py-0.5 rounded text-[9px] sm:text-[10px] font-black uppercase tracking-widest bg-blue-500 text-white">Customer Billed</span>
+                {% endif %}
+                {% if trip.is_creditor_billed %}
+                <span class="px-2 py-0.5 rounded text-[9px] sm:text-[10px] font-black uppercase tracking-widest bg-amber-500 text-white">Vendor Billed</span>
                 {% endif %}
                 <span class="px-2 py-0.5 rounded text-[9px] sm:text-[10px] font-black uppercase tracking-widest
                     {% if trip.gst_type == 'IGST' or trip.annotated_gst_type == 'IGST' %}bg-purple-600 text-white
@@ -201,11 +204,18 @@
                     <div class="overflow-x-auto">
                         <table class="w-full text-sm">
                             <tr class="border-b border-slate-50">
-                                <td class="py-2 text-slate-500 font-medium whitespace-nowrap pr-4">Weight / Rate</td>
-                                <td class="py-2 text-slate-900 font-bold">{{ trip.weight }} MT @ ₹{{ trip.rate_per_ton|indian_comma }}</td>
+                                <td class="py-2 text-slate-500 font-medium whitespace-nowrap pr-4">Customer Weight / Rate</td>
+                                <td class="py-2 text-slate-900 font-bold">
+                                    {% if trip.revenue_type == 'Fixed' %}
+                                    Fixed @ ₹{{ trip.rate_per_ton|indian_comma }}
+                                    {% if trip.weight > 0 %}<span class="text-xs text-slate-400 font-medium">({{ trip.weight }} MT)</span>{% endif %}
+                                    {% else %}
+                                    {{ trip.weight }} MT @ ₹{{ trip.rate_per_ton|indian_comma }}/MT
+                                    {% endif %}
+                                </td>
                             </tr>
                             <tr class="border-b border-slate-50">
-                                <td class="py-2 text-slate-500 font-medium whitespace-nowrap pr-4">Revenue (Sub)</td>
+                                <td class="py-2 text-slate-500 font-medium whitespace-nowrap pr-4">Customer Revenue (Sub)</td>
                                 <td class="py-2 text-slate-900 font-bold">₹{{ trip.revenue|indian_comma }}</td>
                             </tr>
                             <tr class="border-b border-slate-50">
@@ -222,10 +232,36 @@
                                 <td class="py-2 text-slate-700 font-black uppercase text-[10px]">Total Revenue</td>
                                 <td class="py-2 text-emerald-700 font-black text-lg">₹{{ trip.total_revenue|indian_comma }}</td>
                             </tr>
-                            {% if trip.vendor_hire_amount > 0 %}
-                            <tr class="border-b border-orange-100">
-                                <td class="py-2 text-orange-500 font-black uppercase text-[10px]">Vendor Hire</td>
-                                <td class="py-2 text-orange-600 font-black">₹{{ trip.vendor_hire_amount|indian_comma }}</td>
+                            {% if trip.vehicle.is_attached or trip.vendor_hire_amount > 0 %}
+                            <tr class="border-b border-orange-100 bg-orange-50/40">
+                                <td class="py-2 text-orange-600 font-bold whitespace-nowrap pr-4">Vendor Rate</td>
+                                <td class="py-2 text-orange-800 font-bold">
+                                    {% if trip.weight > 0 and trip.vendor_hire_amount > 0 %}
+                                    {{ trip.weight }} MT @ ₹{{ trip.vendor_rate|indian_comma }}/MT
+                                    {% elif trip.vendor_hire_amount > 0 %}
+                                    Fixed Hire
+                                    {% else %}
+                                    <span class="text-slate-400 italic">Not Set</span>
+                                    {% endif %}
+                                    {% if trip.vehicle.vendor %}
+                                    <a href="{% url 'party-detail' trip.vehicle.vendor.pk %}" class="ml-1.5 text-[10px] font-bold text-orange-600 hover:underline">({{ trip.vehicle.vendor.name }})</a>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            <tr class="border-b border-orange-100 bg-orange-50/40">
+                                <td class="py-2 text-orange-600 font-black uppercase text-[10px]">Vendor Hire</td>
+                                <td class="py-2 text-orange-700 font-black">
+                                    ₹{{ trip.vendor_hire_amount|indian_comma }}
+                                    {% if trip.creditor_bill %}
+                                    <a href="{% url 'bill-detail' trip.creditor_bill.pk %}" class="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-amber-100 text-amber-800 border border-amber-200 hover:bg-amber-200">
+                                        {{ trip.creditor_bill.display_invoice_number }}
+                                    </a>
+                                    {% elif trip.vehicle.is_attached %}
+                                    <span class="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-slate-100 text-slate-600">
+                                        Vendor Unbilled
+                                    </span>
+                                    {% endif %}
+                                </td>
                             </tr>
                             {% endif %}
                             <tr class="border-b border-slate-50">
@@ -320,7 +356,7 @@
         <div class="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
             <div class="bg-slate-50 px-4 sm:px-6 py-3 border-b border-slate-200 flex justify-between items-center">
                 <h3 class="text-[10px] sm:text-xs font-bold text-slate-600 uppercase tracking-widest">Invoices</h3>
-                {% if trip.annotated_is_billed %}
+                {% if trip.is_billed %}
                 <i class="fa-solid fa-circle-check text-emerald-500"></i>
                 {% endif %}
             </div>
@@ -331,7 +367,10 @@
                         <a href="{% url 'bill-detail' bill.pk %}" class="flex items-center justify-between p-3 rounded-lg border border-slate-100 hover:border-emerald-500 hover:bg-emerald-50 transition-all group">
                             <div class="flex items-center space-x-3 overflow-hidden">
                                 <i class="fa-solid fa-file-invoice-dollar text-slate-400 group-hover:text-emerald-600 shrink-0"></i>
-                                <span class="text-sm font-bold text-slate-700 group-hover:text-emerald-900 truncate">{{ bill.bill_number|default:"Draft Invoice" }}</span>
+                                <span class="text-sm font-bold text-slate-700 group-hover:text-emerald-900 truncate">{{ bill.display_invoice_number }}</span>
+                                <span class="px-1.5 py-0.5 rounded text-[9px] font-black uppercase {% if bill.is_creditor_bill %}bg-amber-100 text-amber-800{% else %}bg-blue-100 text-blue-800{% endif %}">
+                                    {% if bill.is_creditor_bill %}Vendor{% else %}Customer{% endif %}
+                                </span>
                             </div>
                             <span class="text-[9px] sm:text-[10px] font-bold text-slate-400 uppercase shrink-0">{{ bill.date|date:"d M Y" }}</span>
                         </a>

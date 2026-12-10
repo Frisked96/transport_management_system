@@ -22,10 +22,11 @@ import re
 logger = logging.getLogger(__name__)
 
 from ledger.models import FinancialRecord, Party, CompanyAccount, TripAllocation, TransactionCategory, Bill, BillTrip
-from ledger.forms import BillForm, VendorBillUpdateForm
+from ledger.forms import BillForm, VendorBillUpdateForm, VendorBillBookingForm
 from trips.models import Trip
 from ledger.views.base import BaseLedgerPermissionMixin
-from ledger.utils import format_indian_comma, format_balance, sort_bill_trips
+from ledger.utils import format_indian_comma, format_balance, sort_bill_trips, sort_trips_for_bill_generation
+from transport_mgmt.utils import get_local_date
 
 class BillListView(LoginRequiredMixin, PermissionRequiredMixin, BaseLedgerPermissionMixin, ListView):
     model = Bill
@@ -74,9 +75,9 @@ class BillListView(LoginRequiredMixin, PermissionRequiredMixin, BaseLedgerPermis
         # Filter by Bill Nature (Customer Invoices vs Vendor Bills)
         bill_kind = self.request.GET.get('bill_kind')
         if bill_kind == 'customer':
-            queryset = queryset.filter(customer_bill__isnull=True)
+            queryset = queryset.filter(customer_bill__isnull=True).exclude(party__party_type=Party.TYPE_CREDITOR)
         elif bill_kind == 'vendor':
-            queryset = queryset.filter(customer_bill__isnull=False)
+            queryset = queryset.filter(Q(customer_bill__isnull=False) | Q(party__party_type=Party.TYPE_CREDITOR))
 
         # Filter by Category (Invoice Type)
         cat_filter = self.request.GET.get('category')
@@ -190,9 +191,133 @@ class BillUpdateView(LoginRequiredMixin, PermissionRequiredMixin, UpdateView):
         return response
 
 
+def _build_vendor_bill_trips_rows(trips, bill=None, submitted_trips_data=None, preselected_ids=None):
+    """Build per-trip row dicts for VendorBillCreateView and standalone VendorBillUpdateView."""
+    submitted_map = {}
+    if submitted_trips_data:
+        try:
+            parsed = json.loads(submitted_trips_data)
+            if isinstance(parsed, list):
+                for item in parsed:
+                    if isinstance(item, dict) and item.get('trip_id'):
+                        submitted_map[int(item['trip_id'])] = item
+        except (json.JSONDecodeError, TypeError, ValueError):
+            submitted_map = {}
+
+    bt_map = {bt.trip_id: bt for bt in bill.bill_trips.all()} if bill and bill.pk else {}
+    preselected_ids = preselected_ids or set()
+
+    rows = []
+    for trip in trips:
+        weight = trip.weight or Decimal('0.00')
+        if submitted_trips_data is not None:
+            item = submitted_map.get(trip.pk)
+            selected = item is not None
+            lr_no = (item.get('lr_no') if item else None) or trip.lr_no or ''
+            try:
+                hire_amount = Decimal(str(item.get('vendor_hire_amount'))) if (item and item.get('vendor_hire_amount') not in (None, '')) else (trip.vendor_hire_amount or Decimal('0.00'))
+            except (InvalidOperation, ValueError):
+                hire_amount = trip.vendor_hire_amount or Decimal('0.00')
+            try:
+                discount = Decimal(str(item.get('discount'))) if (item and item.get('discount') not in (None, '')) else Decimal('0.00')
+            except (InvalidOperation, ValueError):
+                discount = Decimal('0.00')
+        elif bill and bill.pk:
+            bt = bt_map.get(trip.pk)
+            selected = bt is not None
+            lr_no = (bt.lr_no if bt else None) or trip.lr_no or ''
+            hire_amount = trip.vendor_hire_amount or Decimal('0.00')
+            discount = (bt.discount if bt else None) or Decimal('0.00')
+        else:
+            selected = trip.pk in preselected_ids
+            lr_no = trip.lr_no or ''
+            hire_amount = trip.vendor_hire_amount or Decimal('0.00')
+            discount = Decimal('0.00')
+
+        vendor_rate = (hire_amount / weight).quantize(Decimal('0.01')) if weight > 0 and hire_amount else Decimal('0.00')
+        is_customer_billed = trip.is_billed
+        customer_bill = trip.associated_bill if is_customer_billed else None
+
+        rows.append({
+            'trip': trip,
+            'selected': selected,
+            'lr_no': lr_no,
+            'weight': weight,
+            'vendor_rate': vendor_rate,
+            'vendor_hire_amount': hire_amount,
+            'discount': discount,
+            'is_customer_billed': is_customer_billed,
+            'customer_bill': customer_bill,
+        })
+    return rows
+
+
+class VendorBillCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView):
+    """
+    Bill-booking-style view accessible from a Creditor's Party Detail page
+    to create a standalone Vendor Bill by selecting vendor trips and editing rates/amounts.
+    """
+    model = Bill
+    form_class = VendorBillBookingForm
+    template_name = 'ledger/vendor_bill_booking.html'
+    permission_required = 'ledger.add_bill'
+
+    def dispatch(self, request, *args, **kwargs):
+        self.vendor = get_object_or_404(Party, pk=kwargs['party_id'], party_type=Party.TYPE_CREDITOR)
+        return super().dispatch(request, *args, **kwargs)
+
+    def _get_available_trips(self):
+        qs = Trip.objects.filter(
+            vehicle__vendor=self.vendor
+        ).select_related('vehicle', 'party', 'route').prefetch_related(
+            'bills', 'bills__party', 'bills__category'
+        ).with_billing_info().filter(
+            annotated_is_creditor_billed=False
+        ).order_by('-date', '-created_at')
+        return sort_trips_for_bill_generation(list(qs))
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs['vendor'] = self.vendor
+        kwargs['available_trips'] = self._get_available_trips()
+        if self.request.method == 'GET':
+            kwargs.setdefault('initial', {})
+            kwargs['initial'].setdefault('date', get_local_date())
+        return kwargs
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        trips = self._get_available_trips()
+        preselected_ids = set()
+        for tid in self.request.GET.getlist('trip_ids'):
+            if str(tid).isdigit():
+                preselected_ids.add(int(tid))
+
+        submitted_data = self.request.POST.get('trips_data') if self.request.method == 'POST' else None
+        context['vendor'] = self.vendor
+        context['is_edit'] = False
+        context['trips_rows'] = _build_vendor_bill_trips_rows(
+            trips,
+            submitted_trips_data=submitted_data,
+            preselected_ids=preselected_ids,
+        )
+        return context
+
+    def get_success_url(self):
+        return reverse_lazy('bill-detail', kwargs={'pk': self.object.pk})
+
+    def form_valid(self, form):
+        form.instance.created_by = self.request.user
+        response = super().form_valid(form)
+        messages.success(self.request, f"Vendor Bill {self.object.display_invoice_number} created successfully!")
+        return response
+
+
 class VendorBillUpdateView(LoginRequiredMixin, PermissionRequiredMixin, UpdateView):
     """
-    Focused view to update Vendor Bill Number and Date on Creditor Bills directly.
+    Updates Creditor/Vendor Bills.
+    - Standalone vendor trip bills use the full bill-booking form (add/remove trips, edit rates).
+    - Customer-linked vendor bills use the focused VendorBillUpdateForm (number & date).
     """
     model = Bill
     form_class = VendorBillUpdateForm
@@ -204,9 +329,52 @@ class VendorBillUpdateView(LoginRequiredMixin, PermissionRequiredMixin, UpdateVi
             Q(customer_bill__isnull=False) | Q(party__party_type=Party.TYPE_CREDITOR)
         ).select_related('party', 'customer_bill', 'issuer')
 
+    def _is_standalone_booking(self):
+        return self.object.customer_bill_id is None and self.object.bill_type == Bill.TYPE_TRIP
+
+    def _get_available_trips(self):
+        qs = Trip.objects.filter(
+            vehicle__vendor=self.object.party
+        ).select_related('vehicle', 'party', 'route').prefetch_related(
+            'bills', 'bills__party', 'bills__category'
+        ).with_billing_info().filter(
+            Q(annotated_is_creditor_billed=False) | Q(bills=self.object)
+        ).distinct().order_by('-date', '-created_at')
+        bt_map = {bt.trip_id: bt.lr_no for bt in self.object.bill_trips.all()}
+        return sort_trips_for_bill_generation(list(qs), bill_trips_map=bt_map)
+
+    def get_template_names(self):
+        if self._is_standalone_booking():
+            return ['ledger/vendor_bill_booking.html']
+        return ['ledger/vendor_bill_form.html']
+
+    def get_form_class(self):
+        if self._is_standalone_booking():
+            return VendorBillBookingForm
+        return VendorBillUpdateForm
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        if self._is_standalone_booking():
+            kwargs['vendor'] = self.object.party
+            kwargs['available_trips'] = self._get_available_trips()
+        return kwargs
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         bill = self.object
+        if self._is_standalone_booking():
+            trips = self._get_available_trips()
+            submitted_data = self.request.POST.get('trips_data') if self.request.method == 'POST' else None
+            context['vendor'] = bill.party
+            context['is_edit'] = True
+            context['trips_rows'] = _build_vendor_bill_trips_rows(
+                trips,
+                bill=bill,
+                submitted_trips_data=submitted_data,
+            )
+            return context
+
         bill_trips = sort_bill_trips(bill.bill_trips.select_related('trip', 'trip__vehicle', 'trip__route'))
         context['bill_trips'] = bill_trips
         context['bill_trips_count'] = len(bill_trips)
@@ -233,7 +401,13 @@ class BillDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView):
         bill = self.object
         impact = []
         impact.append(f"The consolidated Ledger Entry (Invoice) for ₹{bill.rounded_total:,.2f} will be DELETED.")
-        impact.append(f"{bill.trips.count()} trips will become UNBILLED.")
+        if bill.is_creditor_bill:
+            impact.append(
+                f"{bill.trips.count()} trip(s) will be unlinked from this vendor bill and restored as vendor-unbilled "
+                "(trips billed to a customer will retain the 'Customer Billed' reference tag)."
+            )
+        else:
+            impact.append(f"{bill.trips.count()} trips will become UNBILLED.")
         
         payments = bill.amount_received
         if payments > 0:
@@ -242,6 +416,18 @@ class BillDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView):
         impact.append("The consolidated entry will be soft-deleted and archived under its voucher.")
         context['impact_statements'] = impact
         return context
+
+    def get_success_url(self):
+        if getattr(self, '_deleted_was_creditor', False):
+            return reverse_lazy('bill-list') + '?bill_kind=vendor'
+        return reverse_lazy('bill-list')
+
+    def form_valid(self, form):
+        self._deleted_was_creditor = self.object.is_creditor_bill
+        bill_label = self.object.display_invoice_number
+        response = super().form_valid(form)
+        messages.success(self.request, f"Bill {bill_label} deleted successfully.")
+        return response
 
 class BillDetailView(LoginRequiredMixin, PermissionRequiredMixin, BaseLedgerPermissionMixin, DetailView):
     model = Bill
@@ -653,9 +839,9 @@ def get_bulk_invoices_context(request):
 
     # Filter by Bill Nature (Customer Invoices vs Vendor Bills)
     if bill_kind == 'customer':
-        queryset = queryset.filter(customer_bill__isnull=True)
+        queryset = queryset.filter(customer_bill__isnull=True).exclude(party__party_type=Party.TYPE_CREDITOR)
     elif bill_kind == 'vendor':
-        queryset = queryset.filter(customer_bill__isnull=False)
+        queryset = queryset.filter(Q(customer_bill__isnull=False) | Q(party__party_type=Party.TYPE_CREDITOR))
 
     if party_id:
         # Match party directly OR matching customer bills carrying that vendor's attached vehicles

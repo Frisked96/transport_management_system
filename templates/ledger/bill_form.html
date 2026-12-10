@@ -377,7 +377,7 @@
                                 </div>
                                 <div>
                                     <h4 class="text-sm font-black text-amber-900 uppercase tracking-wider">Attached Vehicle Vendor Billing</h4>
-                                    <p class="text-xs text-amber-700">Selected trips contain attached vehicle(s). A linked Creditor Bill will be generated automatically for the vendor.</p>
+                                    <p id="creditorBillingSubtitle" class="text-xs text-amber-700">Selected trips contain attached vehicle(s). A linked Creditor Bill will be generated automatically for the vendor.</p>
                                 </div>
                             </div>
                             <div class="flex items-center gap-4 bg-white/90 px-4 py-2 rounded-lg border border-amber-200 shadow-sm">
@@ -392,8 +392,28 @@
                                 </div>
                             </div>
                         </div>
+
+                        <!-- Mixed Fleet Safeguard Alert -->
+                        <div id="mixedFleetSafeguardAlert" class="hidden mt-4 p-3.5 rounded-lg bg-rose-50 border border-rose-300 flex items-start gap-3">
+                            <i class="fa-solid fa-triangle-exclamation text-rose-600 mt-0.5"></i>
+                            <div class="text-xs text-rose-900">
+                                <p class="font-black uppercase tracking-wide text-[11px] text-rose-800">Mixed Vehicles Selected (Owned + Vendor)</p>
+                                <p class="mt-0.5">You are billing both company-owned and attached vendor vehicles together. Uncheck <strong>Auto-generate Vendor Bill</strong> below if you want to create the vendor's bill separately later from their party page.</p>
+                            </div>
+                        </div>
+
+                        <!-- Auto-Generate Toggle -->
+                        <div class="mt-4 p-3 bg-white/80 rounded-lg border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <label for="id_auto_generate_creditor_bill" class="flex items-center gap-2.5 cursor-pointer select-none">
+                                {{ form.auto_generate_creditor_bill }}
+                                <span class="text-xs font-black text-amber-950 uppercase tracking-wide">Auto-generate linked Vendor Bill(s)</span>
+                            </label>
+                            <span id="autoCreditorOffNote" class="hidden text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded">
+                                <i class="fa-solid fa-tag mr-1"></i>Vendor bill skipped — trips will be tagged as Customer Billed for reference.
+                            </span>
+                        </div>
                         
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
+                        <div id="creditorInvoiceInputs" class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4 transition-opacity">
                             <div>
                                 <label class="block text-xs font-bold text-amber-900 uppercase tracking-wider mb-1">
                                     Creditor Invoice Number (Vendor Bill #):
@@ -1230,11 +1250,27 @@
             checkAttachedVehicles();
         }
 
+        function syncAutoCreditorToggleUI() {
+            const isChecked = $('#id_auto_generate_creditor_bill').is(':checked');
+            if (isChecked) {
+                $('#creditorInvoiceInputs').removeClass('opacity-40 pointer-events-none');
+                $('#id_creditor_invoice_number, #id_creditor_invoice_date').prop('disabled', false);
+                $('#autoCreditorOffNote').addClass('hidden');
+                $('#creditorBillingSubtitle').text('Selected trips contain attached vehicle(s). A linked Creditor Bill will be generated automatically for the vendor.');
+            } else {
+                $('#creditorInvoiceInputs').addClass('opacity-40 pointer-events-none');
+                $('#id_creditor_invoice_number, #id_creditor_invoice_date').prop('disabled', true);
+                $('#autoCreditorOffNote').removeClass('hidden');
+                $('#creditorBillingSubtitle').text('Auto-generation is OFF. Attached vendor trips will only be tagged as Customer Billed.');
+            }
+        }
+
         function checkAttachedVehicles() {
             const selectedTrips = $('.trip-checkbox:checked');
             let totalVendorHire = 0;
             const vendorNames = new Set();
             let hasAttached = false;
+            let hasOwned = false;
 
             selectedTrips.each(function() {
                 const isAttached = $(this).data('is-attached') === true || $(this).data('is-attached') === 'true';
@@ -1244,6 +1280,8 @@
                     if (vendor) vendorNames.add(vendor);
                     const hire = parseFloat($(this).data('vendor-hire')) || 0;
                     totalVendorHire += hire;
+                } else {
+                    hasOwned = true;
                 }
             });
 
@@ -1251,10 +1289,19 @@
                 $('#creditorBillingBanner').removeClass('hidden');
                 $('#creditorVendorNames').text(Array.from(vendorNames).join(', ') || 'Attached Vendor');
                 $('#creditorTotalHire').text('₹' + totalVendorHire.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}));
+                if (hasOwned) {
+                    $('#mixedFleetSafeguardAlert').removeClass('hidden');
+                } else {
+                    $('#mixedFleetSafeguardAlert').addClass('hidden');
+                }
+                syncAutoCreditorToggleUI();
             } else {
                 $('#creditorBillingBanner').addClass('hidden');
+                $('#mixedFleetSafeguardAlert').addClass('hidden');
             }
         }
+
+        $('#id_auto_generate_creditor_bill').on('change', syncAutoCreditorToggleUI);
 
         $('#id_bill_type').on('change', function() {
             updateBillTypeUI();
@@ -1401,9 +1448,35 @@
         });
 
         // Final sync before submission
-        $('#invoiceForm').on('submit', function() {
+        $('#invoiceForm').on('submit', function(e) {
+            if ($('#id_bill_type').val() === 'Trip') {
+                const selectedTrips = $('.trip-checkbox:checked');
+                let hasAttached = false;
+                let hasOwned = false;
+                selectedTrips.each(function() {
+                    const isAttached = $(this).data('is-attached') === true || $(this).data('is-attached') === 'true';
+                    if (isAttached) hasAttached = true;
+                    else hasOwned = true;
+                });
+
+                if (hasAttached && hasOwned && $('#id_auto_generate_creditor_bill').is(':checked')) {
+                    const proceed = window.confirm(
+                        "Mixed Fleet Safeguard:\n\n" +
+                        "You selected both Company-Owned and Vendor vehicles on this customer invoice, and 'Auto-generate linked Vendor Bill(s)' is still CHECKED.\n\n" +
+                        "• Click OK to continue and auto-generate the Vendor Bill.\n" +
+                        "• Click Cancel to go back and uncheck 'Auto-generate linked Vendor Bill(s)'."
+                    );
+                    if (!proceed) {
+                        e.preventDefault();
+                        document.getElementById('creditorBillingBanner')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        return false;
+                    }
+                }
+            }
+
             // Re-enable disabled fields so they are submitted
             $('#id_gst_type').prop('disabled', false);
+            $('#id_creditor_invoice_number, #id_creditor_invoice_date').prop('disabled', false);
 
             // Sync standard vehicle line items (Credit Notes use classic Weight/Rate/Base Amount)
             if ($('#id_bill_type').val() === 'Standard') {

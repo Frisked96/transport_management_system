@@ -1,0 +1,505 @@
+{% extends 'base.html' %}
+{% load static %}
+{% load ledger_extras %}
+
+{% block title %}{% if is_edit %}Edit Vendor Bill {{ form.instance.display_invoice_number }}{% else %}Create Vendor Bill - {{ vendor.name }}{% endif %} - TMS{% endblock %}
+
+{% block content %}
+<!-- BEGIN: Action Bar -->
+<div class="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div class="flex items-center space-x-2 text-xs text-slate-500">
+        <a href="{% url 'party-detail' vendor.pk %}" class="hover:text-emerald-600 transition-colors font-semibold">
+            <i class="fa-solid fa-truck-moving mr-1"></i>{{ vendor.name }}
+        </a>
+        <i class="fa-solid fa-chevron-right text-[9px] text-slate-400"></i>
+        {% if is_edit %}
+        <a href="{% url 'bill-detail' form.instance.pk %}" class="hover:text-emerald-600 transition-colors font-semibold">
+            {{ form.instance.display_invoice_number }}
+        </a>
+        <i class="fa-solid fa-chevron-right text-[9px] text-slate-400"></i>
+        <span class="text-slate-800 font-bold">Edit Vendor Bill</span>
+        {% else %}
+        <span class="text-slate-800 font-bold">Create Vendor Bill</span>
+        {% endif %}
+    </div>
+    <div>
+        <a href="{% if is_edit %}{% url 'bill-detail' form.instance.pk %}{% else %}{% url 'party-detail' vendor.pk %}{% endif %}" class="px-4 py-2 border border-slate-300 rounded-md bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 transition-colors">
+            <i class="fa-solid fa-arrow-left mr-2"></i>Cancel
+        </a>
+    </div>
+</div>
+<!-- END: Action Bar -->
+
+<div class="max-w-7xl mx-auto">
+    <div class="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+        <div class="bg-slate-800 px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+                <h1 class="text-lg sm:text-xl font-black text-white tracking-tight flex items-center gap-2">
+                    <i class="fa-solid fa-file-invoice-dollar text-amber-400"></i>
+                    {% if is_edit %}Edit Vendor Bill: {{ form.instance.display_invoice_number }}{% else %}Book Vendor Bill{% endif %}
+                </h1>
+                <p class="text-xs text-slate-300 mt-0.5">
+                    Select trips for <strong class="text-white">{{ vendor.name }}</strong>, adjust rates or hire amounts, and record vendor invoice details.
+                </p>
+            </div>
+            <div class="text-right">
+                <span class="inline-flex items-center px-3 py-1 rounded-full text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-400/30">
+                    Creditor / Vendor Bill
+                </span>
+            </div>
+        </div>
+
+        <div class="p-6 sm:p-8">
+            <form method="post" id="vendorBillBookingForm">
+                {% csrf_token %}
+                {{ form.trips_data }}
+
+                {% if form.errors or form.non_field_errors %}
+                <div class="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg">
+                    <h3 class="text-sm font-bold text-red-800 mb-1">Please correct the following errors:</h3>
+                    <div class="text-xs text-red-700 space-y-1">
+                        {{ form.non_field_errors }}
+                        {{ form.errors }}
+                    </div>
+                </div>
+                {% endif %}
+
+                <!-- BEGIN: Header Section -->
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 mb-8">
+                    <!-- Vendor & Issuer Details -->
+                    <div class="lg:col-span-6 space-y-5">
+                        <div class="bg-amber-50/60 p-5 rounded-lg border border-amber-200">
+                            <h3 class="text-xs font-black text-amber-800 uppercase tracking-widest mb-3 pb-2 border-b border-amber-200">Vendor / Creditor</h3>
+                            <div class="flex items-start justify-between gap-4">
+                                <div>
+                                    <p class="text-base font-black text-slate-900">{{ vendor.name }}</p>
+                                    <p class="text-xs text-slate-600 mt-1">
+                                        GSTIN: <span class="font-bold">{{ vendor.gstin|default:"N/A" }}</span>
+                                        {% if vendor.state %} • {{ vendor.state }}{% endif %}
+                                    </p>
+                                </div>
+                                <div class="text-right">
+                                    <p class="text-[10px] font-bold text-slate-400 uppercase">Current Balance</p>
+                                    <p class="text-sm font-black text-slate-800">{{ vendor.current_balance }}</p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="bg-blue-50/50 p-5 rounded-lg border border-blue-100">
+                            <h3 class="text-xs font-black text-blue-700 uppercase tracking-widest mb-3 pb-2 border-b border-blue-100">Company Account (Firm)</h3>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-700 mb-1.5" for="id_issuer">Billed To Company Account</label>
+                                {{ form.issuer }}
+                                <p class="mt-1.5 text-[10px] text-slate-500 italic">Select the operating firm receiving this vendor bill.</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Vendor Invoice Metadata -->
+                    <div class="lg:col-span-6 bg-slate-50 p-5 rounded-lg border border-slate-200">
+                        <h3 class="text-xs font-black text-slate-500 uppercase tracking-widest mb-4 pb-2 border-b border-slate-200">Vendor Bill Details</h3>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-xs font-bold text-slate-700 mb-1" for="id_creditor_invoice_number">Vendor Invoice #</label>
+                                {{ form.creditor_invoice_number }}
+                                <p class="mt-1 text-[10px] text-slate-400 italic">Vendor's physical bill/invoice number.</p>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-700 mb-1" for="id_date">Vendor Bill Date</label>
+                                {{ form.date }}
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-700 mb-1" for="id_gst_rate">GST Rate (%)</label>
+                                {{ form.gst_rate }}
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-700 mb-1" for="id_gst_type">GST Type</label>
+                                {{ form.gst_type }}
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-700 mb-1" for="id_discount_label">Discount Label</label>
+                                {{ form.discount_label }}
+                                <datalist id="discountLabelSuggestions">
+                                    <option value="Discount">
+                                    <option value="Shortage">
+                                    <option value="Weight Shortage">
+                                    <option value="Deduction">
+                                    <option value="Damage">
+                                </datalist>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-700 mb-1" for="id_discount">Overall <span id="generalDiscountLabelText">{{ form.discount_label.value|default:"Discount" }}</span> (₹)</label>
+                                {{ form.discount }}
+                            </div>
+                            <div class="sm:col-span-2 flex items-center justify-between pt-2 border-t border-slate-200">
+                                <label class="text-xs font-bold text-slate-700" for="id_use_roundoff">Round Off</label>
+                                <label class="flex items-center gap-2 cursor-pointer">
+                                    {{ form.use_roundoff }}
+                                    <span class="text-xs text-slate-600">Auto-round total to whole rupee</span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <!-- END: Header Section -->
+
+                <!-- BEGIN: Trips Selection Section -->
+                <div class="mb-8">
+                    <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-3 mb-4 border-b border-slate-200">
+                        <div>
+                            <h3 class="text-base font-black text-slate-800 flex items-center gap-2">
+                                <i class="fa-solid fa-list-check text-emerald-600"></i>
+                                Select Vendor Trips &amp; Rates
+                            </h3>
+                            <p class="text-xs text-slate-500 mt-0.5">
+                                Edit the Vendor Rate (₹/MT) or Vendor Hire Amount (₹) per trip before saving. Trips tagged <span class="text-indigo-700 font-bold">Customer Billed</span> are already billed to the customer and shown for reference.
+                            </p>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <input type="text" id="tripSearchInput" placeholder="Search LR, vehicle, customer..." class="px-3 py-1.5 border border-slate-300 rounded-md text-xs focus:ring-emerald-500 focus:border-emerald-500 bg-white w-52">
+                            <select id="customerBilledFilter" class="px-3 py-1.5 border border-slate-300 rounded-md text-xs focus:ring-emerald-500 focus:border-emerald-500 bg-white">
+                                <option value="all">All Statuses</option>
+                                <option value="customer_billed">Customer Billed Only</option>
+                                <option value="customer_unbilled">Not Customer Billed</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    {% if trips_rows %}
+                    <div class="overflow-x-auto border border-slate-200 rounded-xl">
+                        <table class="w-full text-left border-collapse">
+                            <thead>
+                                <tr class="bg-slate-50 border-b border-slate-200">
+                                    <th class="px-3 py-3 w-10 text-center">
+                                        <input type="checkbox" id="selectAllVendorTrips" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" title="Select all visible trips">
+                                    </th>
+                                    <th class="px-3 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500">Customer Status</th>
+                                    <th class="px-3 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500">LR No.</th>
+                                    <th class="px-3 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500">Date</th>
+                                    <th class="px-3 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500">Vehicle</th>
+                                    <th class="px-3 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500">Customer / Route</th>
+                                    <th class="px-3 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500 text-right">Weight (MT)</th>
+                                    <th class="px-3 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500 text-right">Vendor Rate (₹/MT)</th>
+                                    <th class="px-3 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500 text-right">Vendor Hire (₹)</th>
+                                    <th class="px-3 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500 text-right"><span id="tripsDiscountColHeader">{{ form.discount_label.value|default:"Discount" }}</span> (₹)</th>
+                                    <th class="px-3 py-3 text-[10px] font-black uppercase tracking-wider text-slate-500 text-right">Net Amount</th>
+                                </tr>
+                            </thead>
+                            <tbody id="vendorTripsBody" class="divide-y divide-slate-200">
+                                {% for row in trips_rows %}
+                                {% with trip=row.trip %}
+                                <tr class="vendor-trip-row hover:bg-slate-50/80 transition-colors {% if row.selected %}bg-emerald-50/40{% endif %}"
+                                    data-trip-id="{{ trip.pk }}"
+                                    data-weight="{{ row.weight }}"
+                                    data-customer-billed="{% if row.is_customer_billed %}1{% else %}0{% endif %}"
+                                    data-search="{{ row.lr_no|lower }} {{ trip.trip_number|lower }} {{ trip.vehicle.registration_plate|lower }} {{ trip.party.name|default:''|lower }} {{ trip.pickup_location|default:''|lower }} {{ trip.delivery_location|default:''|lower }} {% if row.customer_bill %}{{ row.customer_bill.bill_number|lower }}{% endif %}">
+                                    <td class="px-3 py-3 text-center">
+                                        <input type="checkbox"
+                                               class="vendor-trip-checkbox rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                                               value="{{ trip.pk }}"
+                                               {% if row.selected %}checked{% endif %}>
+                                    </td>
+                                    <td class="px-3 py-3">
+                                        {% if row.is_customer_billed %}
+                                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-tight bg-indigo-50 text-indigo-700 border border-indigo-200" title="Billed to Customer (reference only)">
+                                            <i class="fa-solid fa-tag"></i> Customer Billed
+                                        </span>
+                                        {% if row.customer_bill %}
+                                        <div class="text-[9px] font-bold text-indigo-500 mt-0.5">{{ row.customer_bill.bill_number|default:"Customer Inv" }}</div>
+                                        {% endif %}
+                                        {% else %}
+                                        <span class="inline-flex px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-tight bg-slate-100 text-slate-500">
+                                            Cust. Unbilled
+                                        </span>
+                                        {% endif %}
+                                    </td>
+                                    <td class="px-3 py-3">
+                                        <input type="text"
+                                               class="row-lr-input block w-24 px-2 py-1 border border-slate-300 rounded text-xs focus:ring-emerald-500 focus:border-emerald-500 bg-white"
+                                               value="{{ row.lr_no }}"
+                                               placeholder="LR No.">
+                                    </td>
+                                    <td class="px-3 py-3 text-xs font-medium text-slate-700 whitespace-nowrap">{{ trip.date|date:"d M Y" }}</td>
+                                    <td class="px-3 py-3 text-xs font-black text-slate-800 uppercase whitespace-nowrap">
+                                        <a href="{% url 'trip-detail' trip.pk %}" target="_blank" class="hover:text-emerald-600">{{ trip.vehicle.registration_plate }}</a>
+                                        <div class="text-[10px] font-medium text-slate-400">{{ trip.trip_number }}</div>
+                                    </td>
+                                    <td class="px-3 py-3 text-[11px] text-slate-600 leading-tight">
+                                        <div class="font-bold text-slate-800">{{ trip.party.name|default:"-" }}</div>
+                                        <div class="text-[10px] text-slate-500 uppercase">{{ trip.pickup_location|default:"-" }} &rarr; {{ trip.delivery_location|default:"-" }}</div>
+                                    </td>
+                                    <td class="px-3 py-3 text-xs text-right font-bold text-slate-900 whitespace-nowrap">
+                                        {{ row.weight|indian_comma }}
+                                    </td>
+                                    <td class="px-3 py-3 text-right">
+                                        {% if row.weight > 0 %}
+                                        <input type="number" step="0.01" min="0"
+                                               class="row-rate-input block w-24 ml-auto px-2 py-1 border border-slate-300 rounded text-xs text-right font-semibold focus:ring-emerald-500 focus:border-emerald-500 bg-white"
+                                               value="{{ row.vendor_rate }}"
+                                               placeholder="0.00">
+                                        {% else %}
+                                        <span class="text-[10px] font-bold uppercase text-slate-400">Fixed</span>
+                                        {% endif %}
+                                    </td>
+                                    <td class="px-3 py-3 text-right">
+                                        <input type="number" step="0.01" min="0"
+                                               class="row-hire-input block w-28 ml-auto px-2 py-1 border border-slate-300 rounded text-xs text-right font-bold text-slate-900 focus:ring-emerald-500 focus:border-emerald-500 bg-white"
+                                               value="{{ row.vendor_hire_amount }}"
+                                               placeholder="0.00">
+                                    </td>
+                                    <td class="px-3 py-3 text-right">
+                                        <input type="number" step="0.01" min="0"
+                                               class="row-discount-input block w-20 ml-auto px-2 py-1 border border-slate-300 rounded text-xs text-right font-bold text-rose-600 focus:ring-rose-500 focus:border-rose-500 bg-white"
+                                               value="{{ row.discount }}"
+                                               placeholder="0.00">
+                                    </td>
+                                    <td class="px-3 py-3 text-xs text-right font-black text-emerald-700 whitespace-nowrap row-net-amount">
+                                        ₹{{ row.vendor_hire_amount|indian_comma }}
+                                    </td>
+                                </tr>
+                                {% endwith %}
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    {% else %}
+                    <div class="p-10 text-center bg-slate-50 rounded-xl border border-dashed border-slate-300 text-slate-500 text-sm">
+                        <i class="fa-solid fa-circle-info mr-2"></i>No unbilled trips found for vendor <strong>{{ vendor.name }}</strong>.
+                    </div>
+                    {% endif %}
+                </div>
+                <!-- END: Trips Selection Section -->
+
+                <!-- BEGIN: Summary & Submit -->
+                <div class="bg-slate-50 border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-4 flex-1">
+                        <div>
+                            <p class="text-[10px] font-black uppercase text-slate-400 tracking-wider">Selected Trips</p>
+                            <p id="summaryTripCount" class="text-lg font-black text-slate-900">0</p>
+                        </div>
+                        <div>
+                            <p class="text-[10px] font-black uppercase text-slate-400 tracking-wider">Total Weight</p>
+                            <p id="summaryTotalWeight" class="text-lg font-black text-slate-900">0.00 MT</p>
+                        </div>
+                        <div>
+                            <p class="text-[10px] font-black uppercase text-slate-400 tracking-wider">Taxable Subtotal</p>
+                            <p id="summarySubtotal" class="text-lg font-black text-slate-900">₹0.00</p>
+                        </div>
+                        <div>
+                            <p class="text-[10px] font-black uppercase text-slate-400 tracking-wider">GST / Roundoff</p>
+                            <p id="summaryGstRoundoff" class="text-sm font-bold text-slate-700">₹0.00 / ₹0.00</p>
+                        </div>
+                        <div>
+                            <p class="text-[10px] font-black uppercase text-emerald-700 tracking-wider">Vendor Bill Total</p>
+                            <p id="summaryGrandTotal" class="text-xl font-black text-emerald-700">₹0.00</p>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-end gap-3">
+                        <button type="submit" class="w-full sm:w-auto px-8 py-3.5 bg-emerald-600 text-white rounded-lg font-bold hover:bg-emerald-700 shadow-md transition-all flex items-center justify-center text-base">
+                            <i class="fa-solid fa-file-circle-check mr-2"></i>
+                            {% if is_edit %}Update Vendor Bill{% else %}Save Vendor Bill{% endif %}
+                        </button>
+                    </div>
+                </div>
+                <!-- END: Summary & Submit -->
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const form = document.getElementById('vendorBillBookingForm');
+    const tripsDataInput = document.getElementById('id_trips_data');
+    const selectAllCheckbox = document.getElementById('selectAllVendorTrips');
+    const searchInput = document.getElementById('tripSearchInput');
+    const statusFilter = document.getElementById('customerBilledFilter');
+    const gstRateEl = document.getElementById('id_gst_rate');
+    const gstTypeEl = document.getElementById('id_gst_type');
+    const roundoffEl = document.getElementById('id_use_roundoff');
+    const generalDiscountEl = document.getElementById('id_discount');
+    const discountLabelEl = document.getElementById('id_discount_label');
+
+    function formatINR(num) {
+        return Number(num || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function updateRowHighlight(row) {
+        const cb = row.querySelector('.vendor-trip-checkbox');
+        if (cb && cb.checked) {
+            row.classList.add('bg-emerald-50/40');
+        } else {
+            row.classList.remove('bg-emerald-50/40');
+        }
+    }
+
+    function updateRowNet(row) {
+        const hire = parseFloat(row.querySelector('.row-hire-input')?.value) || 0;
+        const disc = parseFloat(row.querySelector('.row-discount-input')?.value) || 0;
+        const net = Math.max(0, hire - disc);
+        const netCell = row.querySelector('.row-net-amount');
+        if (netCell) {
+            netCell.textContent = '₹' + formatINR(net);
+        }
+    }
+
+    function recalculateTotals() {
+        let count = 0;
+        let totalWeight = 0;
+        let lineSubtotal = 0;
+
+        document.querySelectorAll('.vendor-trip-row').forEach(row => {
+            updateRowNet(row);
+            updateRowHighlight(row);
+            const cb = row.querySelector('.vendor-trip-checkbox');
+            if (cb && cb.checked) {
+                count += 1;
+                const weight = parseFloat(row.dataset.weight) || 0;
+                const hire = parseFloat(row.querySelector('.row-hire-input')?.value) || 0;
+                const disc = parseFloat(row.querySelector('.row-discount-input')?.value) || 0;
+                totalWeight += weight;
+                lineSubtotal += Math.max(0, hire - disc);
+            }
+        });
+
+        const generalDiscount = parseFloat(generalDiscountEl?.value) || 0;
+        const subtotal = Math.max(0, lineSubtotal - generalDiscount);
+        const gstRate = (gstTypeEl?.value === 'NONE') ? 0 : (parseFloat(gstRateEl?.value) || 0);
+        const gstAmt = subtotal * (gstRate / 100);
+        const rawTotal = subtotal + gstAmt;
+        const useRoundoff = roundoffEl ? roundoffEl.checked : true;
+        const finalTotal = useRoundoff ? Math.round(rawTotal) : rawTotal;
+        const roundoffDiff = finalTotal - rawTotal;
+
+        document.getElementById('summaryTripCount').textContent = count;
+        document.getElementById('summaryTotalWeight').textContent = formatINR(totalWeight) + ' MT';
+        document.getElementById('summarySubtotal').textContent = '₹' + formatINR(subtotal);
+        document.getElementById('summaryGstRoundoff').textContent =
+            '₹' + formatINR(gstAmt) + ' / ' + (roundoffDiff >= 0 ? '+' : '-') + '₹' + formatINR(Math.abs(roundoffDiff));
+        document.getElementById('summaryGrandTotal').textContent = '₹' + formatINR(finalTotal);
+    }
+
+    // Bind per-row rate <-> hire amount sync
+    document.querySelectorAll('.vendor-trip-row').forEach(row => {
+        const weight = parseFloat(row.dataset.weight) || 0;
+        const cb = row.querySelector('.vendor-trip-checkbox');
+        const rateInput = row.querySelector('.row-rate-input');
+        const hireInput = row.querySelector('.row-hire-input');
+        const discInput = row.querySelector('.row-discount-input');
+
+        if (cb) {
+            cb.addEventListener('change', recalculateTotals);
+        }
+
+        if (rateInput && hireInput) {
+            rateInput.addEventListener('input', function() {
+                const rate = parseFloat(this.value) || 0;
+                if (weight > 0) {
+                    hireInput.value = (weight * rate).toFixed(2);
+                }
+                recalculateTotals();
+            });
+
+            hireInput.addEventListener('input', function() {
+                const hire = parseFloat(this.value) || 0;
+                if (weight > 0) {
+                    rateInput.value = (hire / weight).toFixed(2);
+                }
+                recalculateTotals();
+            });
+        } else if (hireInput) {
+            hireInput.addEventListener('input', recalculateTotals);
+        }
+
+        if (discInput) {
+            discInput.addEventListener('input', recalculateTotals);
+        }
+    });
+
+    // Filter rows by search & customer billed status
+    function applyRowFilters() {
+        const q = (searchInput?.value || '').trim().toLowerCase();
+        const statusVal = statusFilter?.value || 'all';
+
+        document.querySelectorAll('.vendor-trip-row').forEach(row => {
+            const matchesSearch = !q || (row.dataset.search || '').includes(q);
+            const isCustBilled = row.dataset.customerBilled === '1';
+            let matchesStatus = true;
+            if (statusVal === 'customer_billed') matchesStatus = isCustBilled;
+            else if (statusVal === 'customer_unbilled') matchesStatus = !isCustBilled;
+
+            row.style.display = (matchesSearch && matchesStatus) ? '' : 'none';
+        });
+    }
+
+    if (searchInput) searchInput.addEventListener('input', applyRowFilters);
+    if (statusFilter) statusFilter.addEventListener('change', applyRowFilters);
+
+    if (selectAllCheckbox) {
+        selectAllCheckbox.addEventListener('change', function() {
+            document.querySelectorAll('.vendor-trip-row').forEach(row => {
+                if (row.style.display !== 'none') {
+                    const cb = row.querySelector('.vendor-trip-checkbox');
+                    if (cb) cb.checked = selectAllCheckbox.checked;
+                }
+            });
+            recalculateTotals();
+        });
+    }
+
+    [gstRateEl, gstTypeEl, roundoffEl, generalDiscountEl].forEach(el => {
+        if (el) {
+            el.addEventListener('change', function() {
+                if (el === gstTypeEl && gstTypeEl.value === 'NONE' && gstRateEl) {
+                    gstRateEl.value = '0';
+                } else if (el === gstRateEl && gstRateEl.value !== '0' && gstTypeEl && gstTypeEl.value === 'NONE') {
+                    gstTypeEl.value = 'GST';
+                }
+                recalculateTotals();
+            });
+            el.addEventListener('input', recalculateTotals);
+        }
+    });
+
+    if (discountLabelEl) {
+        discountLabelEl.addEventListener('input', function() {
+            const label = this.value.trim() || 'Discount';
+            const headerEl = document.getElementById('tripsDiscountColHeader');
+            const generalEl = document.getElementById('generalDiscountLabelText');
+            if (headerEl) headerEl.textContent = label;
+            if (generalEl) generalEl.textContent = label;
+        });
+    }
+
+    if (form) {
+        $(form).on('submit', function(e) {
+            const selectedEntries = [];
+            document.querySelectorAll('.vendor-trip-row').forEach(row => {
+                const cb = row.querySelector('.vendor-trip-checkbox');
+                if (cb && cb.checked) {
+                    selectedEntries.push({
+                        trip_id: parseInt(row.dataset.tripId, 10),
+                        lr_no: row.querySelector('.row-lr-input')?.value.trim() || '',
+                        vendor_hire_amount: row.querySelector('.row-hire-input')?.value || '0.00',
+                        discount: row.querySelector('.row-discount-input')?.value || '0.00'
+                    });
+                }
+            });
+
+            if (selectedEntries.length === 0) {
+                e.preventDefault();
+                alert('Please select at least one trip for this vendor bill.');
+                return false;
+            }
+
+            tripsDataInput.value = JSON.stringify(selectedEntries);
+        });
+    }
+
+    recalculateTotals();
+});
+</script>
+{% endblock %}

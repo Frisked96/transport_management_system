@@ -613,5 +613,413 @@ class CreditorAttachedVehicleBillingTests(TestCase):
         self.assertEqual(creditor_bill.creditor_invoice_number, "DIRECT-VEND-123")
         self.assertEqual(creditor_bill.creditor_invoice_date, datetime.date(2026, 10, 10))
 
+    def test_customer_bill_with_auto_generate_disabled_mixed_fleet(self):
+        """
+        Mixed customer bill (owned + vendor) with auto_generate_creditor_bill=False
+        must NOT create a creditor bill, keeps vendor Lorry Hire accrual active,
+        and tags the vendor trip as 'Customer Billed' in the vendor's party detail.
+        """
+        owned_vehicle = Vehicle.objects.create(
+            registration_plate='MH12OW0001',
+            ownership='Owned',
+            company_account=self.issuer,
+        )
+        t_owned = Trip.objects.create(
+            vehicle=owned_vehicle,
+            party=self.debtor,
+            route=self.route,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('2000.00'),
+            date=timezone.now().date()
+        )
+        t_vendor = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.debtor,
+            route=self.route,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('2500.00'),
+            vendor_hire_amount=Decimal('18000.00'),
+            date=timezone.now().date()
+        )
+
+        customer_bill = Bill.objects.create(
+            issuer=self.issuer,
+            party=self.debtor,
+            date=timezone.now().date(),
+            bill_type=Bill.TYPE_TRIP,
+            category=self.cat_trip_payment,
+            auto_generate_creditor_bill=False,
+        )
+        customer_bill.trips.add(t_owned, t_vendor)
+        customer_bill.sync_to_ledger()
+
+        # No creditor bill generated
+        self.assertEqual(customer_bill.creditor_bills.count(), 0)
+        self.assertEqual(Bill.objects.filter(party=self.creditor).count(), 0)
+
+        t_vendor.refresh_from_db()
+        self.assertTrue(t_vendor.is_billed)
+        self.assertFalse(t_vendor.is_creditor_billed)
+
+        # Customer accrual is superseded, vendor Lorry Hire accrual remains active
+        self.assertFalse(
+            FinancialRecord.objects.filter(
+                associated_trip=t_vendor, party=self.debtor, record_type=FinancialRecord.RECORD_TYPE_INVOICE
+            ).exists()
+        )
+        vendor_acc = FinancialRecord.objects.filter(
+            associated_trip=t_vendor, party=self.creditor, category=self.cat_lorry_hire
+        ).first()
+        self.assertIsNotNone(vendor_acc)
+        self.assertIsNone(vendor_acc.superseded_by_bill_id)
+
+        self.creditor.refresh_from_db()
+        self.assertEqual(self.creditor.current_balance_cached, Decimal('-18000.00'))
+
+        # Vendor party detail shows Customer Billed reference tag & includes trip in unbilled + customer_billed filters
+        resp_unbilled = self.client.get(reverse('party-detail', kwargs={'pk': self.creditor.pk}) + '?billed=unbilled&tab=trips')
+        self.assertContains(resp_unbilled, t_vendor.trip_number)
+        self.assertContains(resp_unbilled, 'Customer Billed')
+
+        resp_cust_billed = self.client.get(reverse('party-detail', kwargs={'pk': self.creditor.pk}) + '?billed=customer_billed&tab=trips')
+        self.assertContains(resp_cust_billed, t_vendor.trip_number)
+
+        resp_vend_billed = self.client.get(reverse('party-detail', kwargs={'pk': self.creditor.pk}) + '?billed=billed&tab=trips')
+        self.assertNotContains(resp_vend_billed, t_vendor.trip_number)
+
+    def test_deleting_existing_creditor_bill_marks_customer_billed_and_restores_accrual(self):
+        """
+        Deleting an existing linked Creditor Bill unlinks its trips so they remain
+        tagged 'Customer Billed' (reference), become vendor-unbilled, and restore
+        their individual vendor Lorry Hire accruals without affecting the customer bill.
+        """
+        trip = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.debtor,
+            route=self.route,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('2200.00'),
+            vendor_hire_amount=Decimal('16000.00'),
+            date=timezone.now().date()
+        )
+        customer_bill = Bill.objects.create(
+            issuer=self.issuer,
+            party=self.debtor,
+            date=timezone.now().date(),
+            bill_type=Bill.TYPE_TRIP,
+            category=self.cat_trip_payment,
+        )
+        customer_bill.trips.add(trip)
+        customer_bill.sync_to_ledger()
+
+        creditor_bill = customer_bill.creditor_bills.first()
+        self.assertIsNotNone(creditor_bill)
+
+        # Delete the creditor bill via BillDeleteView
+        resp = self.client.post(reverse('bill-delete', kwargs={'pk': creditor_bill.pk}))
+        self.assertEqual(resp.status_code, 302)
+
+        self.assertFalse(Bill.objects.filter(pk=creditor_bill.pk).exists())
+        self.assertTrue(Bill.objects.filter(pk=customer_bill.pk).exists())
+
+        trip.refresh_from_db()
+        self.assertTrue(trip.is_billed)
+        self.assertFalse(trip.is_creditor_billed)
+        self.assertIsNone(trip.creditor_bill)
+
+        # Vendor Lorry Hire accrual is restored while customer accrual remains handed off
+        vendor_acc = FinancialRecord.objects.filter(
+            associated_trip=trip, party=self.creditor, category=self.cat_lorry_hire
+        ).first()
+        self.assertIsNotNone(vendor_acc)
+        self.assertIsNone(vendor_acc.superseded_by_bill_id)
+        self.assertFalse(
+            FinancialRecord.objects.filter(
+                associated_trip=trip, party=self.debtor, record_type=FinancialRecord.RECORD_TYPE_INVOICE
+            ).exists()
+        )
+
+        self.creditor.refresh_from_db()
+        self.assertEqual(self.creditor.current_balance_cached, Decimal('-16000.00'))
+
+        resp_party = self.client.get(reverse('party-detail', kwargs={'pk': self.creditor.pk}) + '?billed=unbilled&tab=trips')
+        self.assertContains(resp_party, trip.trip_number)
+        self.assertContains(resp_party, 'Customer Billed')
+
+    def test_vendor_bill_booking_create_and_edit_with_rate_and_trip_changes(self):
+        """
+        Verify VendorBillCreateView and VendorBillUpdateView allow creating and editing
+        standalone vendor bills (adding/removing trips, editing per-trip hire amount/rate,
+        LR no., invoice number, date, GST) with accurate ledger & balance invariants.
+        """
+        import json
+
+        t1 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.debtor,
+            route=self.route,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('2500.00'),
+            vendor_hire_amount=Decimal('18000.00'),
+            lr_no='LR-101',
+            date=datetime.date(2026, 11, 1)
+        )
+        t2 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.debtor,
+            route=self.route,
+            weight=Decimal('12.00'),
+            rate_per_ton=Decimal('2500.00'),
+            vendor_hire_amount=Decimal('20000.00'),
+            lr_no='LR-102',
+            date=datetime.date(2026, 11, 2)
+        )
+
+        # Customer bills t1 without auto-generating vendor bill
+        cust_bill = Bill.objects.create(
+            issuer=self.issuer,
+            party=self.debtor,
+            date=datetime.date(2026, 11, 5),
+            bill_type=Bill.TYPE_TRIP,
+            category=self.cat_trip_payment,
+            auto_generate_creditor_bill=False,
+        )
+        cust_bill.trips.add(t1)
+        cust_bill.sync_to_ledger()
+
+        create_url = reverse('vendor-bill-create', kwargs={'party_id': self.creditor.pk})
+        resp_get = self.client.get(create_url + f'?trip_ids={t1.pk}')
+        self.assertEqual(resp_get.status_code, 200)
+        self.assertContains(resp_get, 'Customer Billed')
+        self.assertContains(resp_get, t1.trip_number)
+        self.assertContains(resp_get, t2.trip_number)
+
+        # Book standalone vendor bill for t1 with edited hire amount (19,000) and 5% GST
+        payload_create = [
+            {
+                'trip_id': t1.pk,
+                'lr_no': 'LR-101-V',
+                'vendor_hire_amount': '19000.00',
+                'discount': '0.00',
+            }
+        ]
+        resp_post = self.client.post(create_url, {
+            'issuer': self.issuer.pk,
+            'date': '2026-11-10',
+            'creditor_invoice_number': 'VB-STANDALONE-01',
+            'gst_rate': '5',
+            'gst_type': Bill.GST_TYPE_GST,
+            'use_roundoff': 'on',
+            'discount': '0.00',
+            'discount_label': 'Discount',
+            'trips_data': json.dumps(payload_create),
+        })
+        self.assertEqual(resp_post.status_code, 302)
+
+        vendor_bill = Bill.objects.get(creditor_invoice_number='VB-STANDALONE-01')
+        self.assertIsNone(vendor_bill.customer_bill)
+        self.assertEqual(vendor_bill.party, self.creditor)
+        self.assertEqual(vendor_bill.subtotal_cached, Decimal('19000.00'))
+        self.assertEqual(vendor_bill.total_amount_cached, Decimal('19950.00'))  # 19000 + 5% = 19950
+
+        t1.refresh_from_db()
+        self.assertEqual(t1.vendor_hire_amount, Decimal('19000.00'))
+        self.assertTrue(t1.is_billed)
+        self.assertTrue(t1.is_creditor_billed)
+
+        # Vendor accrual for t1 superseded by vendor_bill; t2 accrual still active (20,000)
+        self.assertFalse(
+            FinancialRecord.objects.filter(
+                associated_trip=t1, party=self.creditor, category=self.cat_lorry_hire
+            ).exists()
+        )
+        self.creditor.refresh_from_db()
+        self.assertEqual(self.creditor.current_balance_cached, Decimal('-39950.00'))
+
+        # Verify bill-list filtering
+        resp_list_vend = self.client.get(reverse('bill-list') + '?bill_kind=vendor')
+        self.assertContains(resp_list_vend, 'VB-STANDALONE-01')
+        resp_list_cust = self.client.get(reverse('bill-list') + '?bill_kind=customer')
+        self.assertNotContains(resp_list_cust, 'VB-STANDALONE-01')
+
+        # Edit standalone vendor bill: remove t1, add t2 with new hire amount 22,000, 0% GST
+        edit_url = reverse('vendor-bill-update', kwargs={'pk': vendor_bill.pk})
+        resp_edit_get = self.client.get(edit_url)
+        self.assertEqual(resp_edit_get.status_code, 200)
+        self.assertContains(resp_edit_get, 'Edit Vendor Bill')
+
+        payload_edit = [
+            {
+                'trip_id': t2.pk,
+                'lr_no': 'LR-102-V',
+                'vendor_hire_amount': '22000.00',
+                'discount': '0.00',
+            }
+        ]
+        resp_edit_post = self.client.post(edit_url, {
+            'issuer': self.issuer.pk,
+            'date': '2026-11-12',
+            'creditor_invoice_number': 'VB-STANDALONE-01-REV',
+            'gst_rate': '0',
+            'gst_type': Bill.GST_TYPE_NONE,
+            'use_roundoff': 'on',
+            'discount': '0.00',
+            'discount_label': 'Discount',
+            'trips_data': json.dumps(payload_edit),
+        })
+        self.assertEqual(resp_edit_post.status_code, 302)
+
+        vendor_bill.refresh_from_db()
+        t1.refresh_from_db()
+        t2.refresh_from_db()
+        self.assertFalse(t1.is_creditor_billed)
+        self.assertTrue(t1.is_billed)
+        self.assertTrue(t2.is_creditor_billed)
+        self.assertEqual(t2.vendor_hire_amount, Decimal('22000.00'))
+        self.assertEqual(vendor_bill.total_amount_cached, Decimal('22000.00'))
+
+        # t1 accrual (19,000) restored + t2 vendor bill (22,000) = 41,000 Cr
+        self.creditor.refresh_from_db()
+        self.assertEqual(self.creditor.current_balance_cached, Decimal('-41000.00'))
+
+    def test_trip_detail_shows_dual_rates_and_deletion_blocked_while_billed(self):
+        """
+        Verify TripDetailView displays both Customer Rate and Vendor Rate/Hire,
+        and Trip deletion is blocked until linked Customer and Vendor bills are deleted.
+        """
+        from django.core.exceptions import ValidationError
+
+        trip = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.debtor,
+            route=self.route,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('2000.00'),
+            vendor_hire_amount=Decimal('15000.00'),
+            date=timezone.now().date()
+        )
+        cust_bill = Bill.objects.create(
+            issuer=self.issuer,
+            party=self.debtor,
+            date=timezone.now().date(),
+            bill_type=Bill.TYPE_TRIP,
+            category=self.cat_trip_payment,
+        )
+        cust_bill.trips.add(trip)
+        cust_bill.sync_to_ledger()
+        vend_bill = cust_bill.creditor_bills.first()
+
+        # Trip detail renders both Customer and Vendor rates
+        resp_detail = self.client.get(reverse('trip-detail', kwargs={'pk': trip.pk}))
+        self.assertEqual(resp_detail.status_code, 200)
+        self.assertContains(resp_detail, 'Customer Weight / Rate')
+        self.assertContains(resp_detail, '2,000.00/MT')
+        self.assertContains(resp_detail, 'Vendor Rate')
+        self.assertContains(resp_detail, '1,500.00/MT')
+
+        # Deletion blocked at model level and view level
+        with self.assertRaises(ValidationError):
+            trip.delete()
+
+        delete_url = reverse('trip-delete', kwargs={'pk': trip.pk})
+        resp_del_get = self.client.get(delete_url)
+        self.assertContains(resp_del_get, 'Trip Deletion Blocked')
+        resp_del_post = self.client.post(delete_url)
+        self.assertRedirects(resp_del_post, reverse('trip-detail', kwargs={'pk': trip.pk}))
+        self.assertTrue(Trip.objects.filter(pk=trip.pk).exists())
+
+        # Delete vendor bill only -> still blocked by customer bill
+        vend_bill.delete()
+        resp_del_post2 = self.client.post(delete_url)
+        self.assertRedirects(resp_del_post2, reverse('trip-detail', kwargs={'pk': trip.pk}))
+        self.assertTrue(Trip.objects.filter(pk=trip.pk).exists())
+
+        # Delete customer bill -> now trip deletion succeeds
+        cust_bill.delete()
+        resp_del_post3 = self.client.post(delete_url)
+        self.assertEqual(resp_del_post3.status_code, 302)
+        self.assertFalse(Trip.objects.filter(pk=trip.pk).exists())
+
+    def test_bill_create_and_update_views_toggle_auto_creditor_bill_and_avoid_duplicates(self):
+        """
+        Verify BillCreateView and BillUpdateView respect auto_generate_creditor_bill checkbox,
+        and syncing a customer bill skips trips already covered by a standalone vendor bill.
+        """
+        import json
+
+        trip = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.debtor,
+            route=self.route,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('2500.00'),
+            vendor_hire_amount=Decimal('18000.00'),
+            date=datetime.date(2026, 12, 1)
+        )
+
+        # 1. Create Customer Bill via BillCreateView with auto_generate_creditor_bill UNCHECKED (omitted)
+        create_url = reverse('bill-create')
+        resp_create = self.client.post(create_url, {
+            'bill_type': Bill.TYPE_TRIP,
+            'issuer': self.issuer.pk,
+            'party': self.debtor.pk,
+            'bill_no': 101,
+            'date': '2026-12-02',
+            'gst_rate': '0',
+            'gst_type': Bill.GST_TYPE_NONE,
+            'discount': '0.00',
+            'discount_label': 'Discount',
+            'use_roundoff': 'on',
+            'trips': [trip.pk],
+            'trips_data': json.dumps({}),
+        })
+        self.assertEqual(resp_create.status_code, 302)
+        cust_bill = Bill.objects.get(party=self.debtor, bill_no=101)
+        self.assertFalse(cust_bill.auto_generate_creditor_bill)
+        self.assertEqual(cust_bill.creditor_bills.count(), 0)
+
+        # 2. Create standalone Vendor Bill for this trip
+        resp_vb = self.client.post(
+            reverse('vendor-bill-create', kwargs={'party_id': self.creditor.pk}),
+            {
+                'issuer': self.issuer.pk,
+                'date': '2026-12-03',
+                'creditor_invoice_number': 'VB-SOLO-55',
+                'gst_rate': '0',
+                'gst_type': Bill.GST_TYPE_NONE,
+                'use_roundoff': 'on',
+                'discount': '0.00',
+                'discount_label': 'Discount',
+                'trips_data': json.dumps([
+                    {'trip_id': trip.pk, 'lr_no': '', 'vendor_hire_amount': '18000.00', 'discount': '0.00'}
+                ]),
+            }
+        )
+        self.assertEqual(resp_vb.status_code, 302)
+        self.assertEqual(Bill.objects.filter(party=self.creditor).count(), 1)
+
+        # 3. Edit customer bill with auto_generate_creditor_bill CHECKED -> must NOT duplicate vendor bill!
+        update_url = reverse('bill-update', kwargs={'pk': cust_bill.pk})
+        resp_update = self.client.post(update_url, {
+            'bill_type': Bill.TYPE_TRIP,
+            'issuer': self.issuer.pk,
+            'party': self.debtor.pk,
+            'bill_no': 101,
+            'date': '2026-12-02',
+            'gst_rate': '0',
+            'gst_type': Bill.GST_TYPE_NONE,
+            'discount': '0.00',
+            'discount_label': 'Discount',
+            'use_roundoff': 'on',
+            'auto_generate_creditor_bill': 'on',
+            'trips': [trip.pk],
+            'trips_data': json.dumps({}),
+        })
+        self.assertEqual(resp_update.status_code, 302)
+        self.assertEqual(Bill.objects.filter(party=self.creditor).count(), 1)
+        self.assertEqual(cust_bill.creditor_bills.count(), 0)
+
+
+
 
 
