@@ -93,20 +93,28 @@ class LorryReceiptListView(LoginRequiredMixin, PermissionRequiredMixin, _BaseLRP
                 Q(trip__trip_number__icontains=search)
             )
 
-        company_id = self.request.GET.get('company_account')
-        if company_id:
-            queryset = queryset.filter(company_account_id=company_id)
+        company_id = (self.request.GET.get('company_account') or '').strip()
+        if company_id and company_id.isdigit():
+            queryset = queryset.filter(company_account_id=int(company_id))
 
         status = self.request.GET.get('status')
         if status in (LorryReceipt.STATUS_ACTIVE, LorryReceipt.STATUS_CANCELLED):
             queryset = queryset.filter(status=status)
 
-        start_date = self.request.GET.get('start_date')
-        end_date = self.request.GET.get('end_date')
+        start_date = (self.request.GET.get('start_date') or '').strip()
+        end_date = (self.request.GET.get('end_date') or '').strip()
         if start_date:
-            queryset = queryset.filter(trip_date__gte=start_date)
+            try:
+                parsed_start = datetime.strptime(start_date, '%Y-%m-%d').date()
+                queryset = queryset.filter(trip_date__gte=parsed_start)
+            except ValueError:
+                pass
         if end_date:
-            queryset = queryset.filter(trip_date__lte=end_date)
+            try:
+                parsed_end = datetime.strptime(end_date, '%Y-%m-%d').date()
+                queryset = queryset.filter(trip_date__lte=parsed_end)
+            except ValueError:
+                pass
 
         return queryset
 
@@ -226,11 +234,23 @@ class LorryReceiptUpdateView(LoginRequiredMixin, PermissionRequiredMixin, _BaseL
     def _get_lr(self, pk):
         return get_object_or_404(self.get_lr_queryset_for_user(), pk=pk)
 
-    def get(self, request, pk):
-        lr = self._get_lr(pk)
+    def _guard_lr_editable(self, request, lr):
         if lr.is_cancelled:
             messages.error(request, "Cancelled LR slips cannot be edited.")
             return redirect('lorry-receipt-detail', pk=lr.pk)
+        if lr.trip_id and lr.trip.is_billed:
+            messages.error(
+                request,
+                f"LR Slip {lr.lr_number} cannot be edited because Trip {lr.trip.trip_number} is already billed. Delete the associated bill first."
+            )
+            return redirect('lorry-receipt-detail', pk=lr.pk)
+        return None
+
+    def get(self, request, pk):
+        lr = self._get_lr(pk)
+        guard = self._guard_lr_editable(request, lr)
+        if guard:
+            return guard
 
         form = LorryReceiptUpdateForm(instance=lr)
         return render(request, self.template_name, {
@@ -243,9 +263,9 @@ class LorryReceiptUpdateView(LoginRequiredMixin, PermissionRequiredMixin, _BaseL
 
     def post(self, request, pk):
         lr = self._get_lr(pk)
-        if lr.is_cancelled:
-            messages.error(request, "Cancelled LR slips cannot be edited.")
-            return redirect('lorry-receipt-detail', pk=lr.pk)
+        guard = self._guard_lr_editable(request, lr)
+        if guard:
+            return guard
 
         form = LorryReceiptUpdateForm(request.POST, instance=lr)
         if form.is_valid():
@@ -278,7 +298,11 @@ class LorryReceiptCancelView(LoginRequiredMixin, PermissionRequiredMixin, _BaseL
     def post(self, request, pk):
         lr = get_object_or_404(self.get_lr_queryset_for_user(), pk=pk)
         reason = request.POST.get('cancellation_reason', '')
-        LorryReceiptService.cancel_lorry_receipt(lr, user=request.user, reason=reason)
+        try:
+            LorryReceiptService.cancel_lorry_receipt(lr, user=request.user, reason=reason)
+        except ValidationError as exc:
+            messages.error(request, exc.messages[0])
+            return redirect('lorry-receipt-detail', pk=lr.pk)
         messages.warning(
             request,
             f"LR Slip {lr.lr_number} has been cancelled. Its LR number remains permanently retired and will not repeat."
@@ -318,8 +342,10 @@ def get_next_lr_number(request):
 
     if not account_id:
         return JsonResponse({'error': 'No company_account_id provided'}, status=400)
+    if not str(account_id).isdigit():
+        return JsonResponse({'error': 'Invalid company_account_id'}, status=400)
 
-    account = CompanyAccount.objects.filter(pk=account_id).first()
+    account = CompanyAccount.objects.filter(pk=int(account_id)).first()
     if not account:
         return JsonResponse({'error': 'Company Account not found'}, status=404)
 

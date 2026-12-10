@@ -113,19 +113,25 @@ class TripForm(forms.ModelForm):
             status=Vehicle.STATUS_ACTIVE
         ).order_by('registration_plate')
         
-        # Disable fields if trip is billed
+        # Disable fields if trip is billed or has an active LR Slip
         if self.instance and self.instance.pk:
             current_gst = self.instance.gst_type_snapshot or self.instance.gst_type
             if current_gst:
                 self.fields['gst_type_snapshot'].initial = current_gst
 
             if self.instance.is_billed:
-                billed_fields = ['party', 'route', 'revenue_type', 'weight', 'rate_per_ton', 'vendor_hire_amount', 'gst_type_snapshot']
-                for field_name in billed_fields:
+                for field_name, field in self.fields.items():
+                    field.disabled = True
+                    if field_name in ['party', 'rate_per_ton', 'gst_type_snapshot']:
+                        field.help_text = f"{field.label} cannot be changed because this trip is already billed. Delete the associated bill first."
+            elif self.instance.active_lorry_receipt:
+                lr_num = self.instance.active_lorry_receipt.lr_number
+                for field_name in ('lr_source', 'lr_no', 'company_account'):
                     if field_name in self.fields:
                         self.fields[field_name].disabled = True
-                        if field_name in ['party', 'rate_per_ton', 'gst_type_snapshot']:
-                            self.fields[field_name].help_text = f"{self.fields[field_name].label} cannot be changed because this trip is already billed. Delete the associated bill first."
+                        self.fields[field_name].help_text = (
+                            f"Locked because active LR Slip {lr_num} is issued for this trip."
+                        )
         
         # Add basic Tailwind styling for clarity
         tailwind_classes = "block w-full px-3 py-2 border border-slate-300 rounded-md text-sm shadow-sm focus:ring-emerald-500 focus:border-emerald-500 bg-white"
@@ -152,4 +158,8 @@ class TripForm(forms.ModelForm):
 
     def clean(self):
         cleaned_data = super().clean()
+        if self.instance and self.instance.pk and self.instance.is_billed:
+            raise forms.ValidationError(
+                f"Trip {self.instance.trip_number} is already billed and cannot be edited. Delete the associated bill first."
+            )
         return cleaned_data

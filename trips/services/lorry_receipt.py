@@ -205,7 +205,12 @@ class LorryReceiptService:
             )
 
         trip.party = new_billed_party
-        trip.save()
+        trip._syncing_from_lr = True
+        try:
+            trip.save()
+        finally:
+            if hasattr(trip, '_syncing_from_lr'):
+                delattr(trip, '_syncing_from_lr')
 
     @staticmethod
     def _sync_trip_lr_no(trip, lr_number):
@@ -349,22 +354,156 @@ class LorryReceiptService:
                     f"LR Number '{lr_number}' has already been issued for {locked_account.name}."
                 ) from exc
 
-            # Sync billed party & Trip.lr_no for backward compatibility
+            # Sync billed party, optional cargo/rate overrides (unbilled), and Trip.lr_no
             cls._sync_trip_billed_party(trip, lr.billed_party)
+            if not trip.is_billed:
+                trip_updates = False
+                if data.get('weight') is not None and data.get('weight') != trip.weight:
+                    trip.weight = data.get('weight')
+                    trip_updates = True
+                if data.get('rate') is not None and data.get('rate') != trip.rate_per_ton:
+                    trip.rate_per_ton = data.get('rate')
+                    trip_updates = True
+                if data.get('gst_type') and data.get('gst_type') != trip.gst_type:
+                    trip.gst_type_snapshot = data.get('gst_type')
+                    trip_updates = True
+                if data.get('remarks') and data.get('remarks').strip() != (trip.notes or '').strip():
+                    trip.notes = data.get('remarks').strip()
+                    trip_updates = True
+                if not trip.route_id:
+                    if data.get('from_location') and data.get('from_location').strip() != (trip.pickup_location or '').strip():
+                        trip.pickup_location = data.get('from_location').strip()
+                        trip_updates = True
+                    if data.get('to_location') and data.get('to_location').strip() != (trip.delivery_location or '').strip():
+                        trip.delivery_location = data.get('to_location').strip()
+                        trip_updates = True
+                if trip_updates:
+                    trip._syncing_from_lr = True
+                    try:
+                        trip.save()
+                    finally:
+                        if hasattr(trip, '_syncing_from_lr'):
+                            delattr(trip, '_syncing_from_lr')
             cls._sync_trip_lr_no(trip, lr.lr_number)
 
             return lr
 
     @classmethod
+    def sync_from_trip(cls, trip, old_instance=None):
+        """
+        Sync changes from an unbilled Trip to its active LorryReceipt slip.
+        Preserves immutable LR number, sequence, and CompanyAccount.
+        """
+        from trips.models import LorryReceipt, Trip
+
+        if not trip or not trip.pk or trip.is_billed:
+            return None
+
+        lr = LorryReceipt.objects.filter(trip_id=trip.pk, status=LorryReceipt.STATUS_ACTIVE).first()
+        if not lr:
+            return None
+
+        changed = False
+        if lr.trip_date != trip.date:
+            lr.trip_date = trip.date
+            changed = True
+
+        if trip.vehicle_id:
+            plate = (trip.vehicle.registration_plate or '').strip()
+            if lr.vehicle_id != trip.vehicle_id:
+                lr.vehicle = trip.vehicle
+                changed = True
+            if plate and lr.vehicle_number != plate:
+                lr.vehicle_number = plate
+                changed = True
+
+        if old_instance is None or old_instance.driver_id != trip.driver_id or lr.driver_id != trip.driver_id:
+            lr.driver = trip.driver
+            if trip.driver_id:
+                lr.driver_name = str(trip.driver)
+                lr.driver_phone = trip.driver.phone_number or ''
+            else:
+                lr.driver_name = ''
+                lr.driver_phone = ''
+            changed = True
+
+        if old_instance is None or old_instance.pickup_location != trip.pickup_location or old_instance.route_id != trip.route_id:
+            new_from = (trip.pickup_location or '').strip()
+            if lr.from_location != new_from:
+                lr.from_location = new_from
+                changed = True
+
+        if old_instance is None or old_instance.delivery_location != trip.delivery_location or old_instance.route_id != trip.route_id:
+            new_to = (trip.delivery_location or '').strip()
+            if lr.to_location != new_to:
+                lr.to_location = new_to
+                changed = True
+
+        if old_instance is None or old_instance.weight != trip.weight:
+            if lr.weight != trip.weight:
+                lr.weight = trip.weight
+                changed = True
+
+        if old_instance is None or old_instance.rate_per_ton != trip.rate_per_ton:
+            if lr.rate != trip.rate_per_ton:
+                lr.rate = trip.rate_per_ton
+                changed = True
+
+        if old_instance is None or old_instance.gst_type_snapshot != trip.gst_type_snapshot or old_instance.route_id != trip.route_id:
+            new_gst = trip.gst_type or LorryReceipt.GST_TYPE_NONE
+            if lr.gst_type != new_gst:
+                lr.gst_type = new_gst
+                changed = True
+
+        if old_instance is None or old_instance.notes != trip.notes:
+            new_remarks = (trip.notes or '').strip()
+            if lr.remarks != new_remarks:
+                lr.remarks = new_remarks
+                changed = True
+
+        if trip.party_id and lr.billed_party_id != trip.party_id:
+            if lr.billed_to == LorryReceipt.BILLED_CONSIGNOR:
+                lr.consignor_party = trip.party
+                lr.consignor_is_manual = False
+                lr.consignor_name = trip.party.name
+                lr.consignor_address = trip.party.address
+                lr.consignor_gstin = trip.party.gstin
+            else:
+                lr.consignee_party = trip.party
+                lr.consignee_is_manual = False
+                lr.consignee_name = trip.party.name
+                lr.consignee_address = trip.party.address
+                lr.consignee_gstin = trip.party.gstin
+            lr.billed_party = trip.party
+            changed = True
+
+        if changed:
+            lr.full_clean()
+            lr.save()
+
+        if trip.lr_no != lr.lr_number:
+            Trip.objects.filter(pk=trip.pk).update(lr_no=lr.lr_number)
+            trip.lr_no = lr.lr_number
+
+        return lr
+
+    @classmethod
     def update_lorry_receipt(cls, lorry_receipt, slip_data, user=None):
         """
         Update editable details and/or switch billed party (Consignor <-> Consignee)
-        on an active LorryReceipt while preserving immutable LR number & firm.
+        on an active LorryReceipt while preserving immutable LR number & firm
+        and syncing changes back to the linked unbilled Trip.
         """
         from trips.models import LorryReceipt
 
         if lorry_receipt.status == LorryReceipt.STATUS_CANCELLED:
             raise ValidationError("Cancelled LR slips cannot be edited.")
+
+        if lorry_receipt.trip_id and lorry_receipt.trip.is_billed:
+            raise ValidationError(
+                f"Cannot edit LR Slip {lorry_receipt.lr_number} because Trip {lorry_receipt.trip.trip_number} is already billed. "
+                "Delete the associated bill first to make corrections."
+            )
 
         data = dict(slip_data or {})
         if lorry_receipt.trip_id:
@@ -384,39 +523,96 @@ class LorryReceiptService:
             lr = LorryReceipt.objects.select_for_update().get(pk=lorry_receipt.pk)
             if lr.status == LorryReceipt.STATUS_CANCELLED:
                 raise ValidationError("Cancelled LR slips cannot be edited.")
+            if lr.trip_id and lr.trip.is_billed:
+                raise ValidationError(
+                    f"Cannot edit LR Slip {lr.lr_number} because Trip {lr.trip.trip_number} is already billed. "
+                    "Delete the associated bill first to make corrections."
+                )
 
-            old_billed_party_id = lr.billed_party_id
+            old_weight = lr.weight
+            old_rate = lr.rate
+            old_gst_type = lr.gst_type
+            old_remarks = lr.remarks
+            old_from = lr.from_location
+            old_to = lr.to_location
             new_billed_party = party_payload['billed_party']
-
-            if lr.trip_id and new_billed_party and old_billed_party_id != new_billed_party.pk:
-                cls._sync_trip_billed_party(lr.trip, new_billed_party)
 
             for field, val in party_payload.items():
                 setattr(lr, field, val)
 
             lr.trip_date = trip_date
             lr.vehicle_number = vehicle_number
-            lr.from_location = (data.get('from_location') or '').strip()
-            lr.to_location = (data.get('to_location') or '').strip()
-            lr.driver_name = (data.get('driver_name') or '').strip()
-            lr.driver_phone = (data.get('driver_phone') or '').strip()
-            lr.material_description = (data.get('material_description') or '').strip()
-            lr.packages_count = (data.get('packages_count') or '').strip()
-            lr.weight = data.get('weight')
+            if 'from_location' in data:
+                lr.from_location = (data.get('from_location') or '').strip()
+            if 'to_location' in data:
+                lr.to_location = (data.get('to_location') or '').strip()
+            if 'driver_name' in data:
+                lr.driver_name = (data.get('driver_name') or '').strip()
+            if 'driver_phone' in data:
+                lr.driver_phone = (data.get('driver_phone') or '').strip()
+            if 'material_description' in data:
+                lr.material_description = (data.get('material_description') or '').strip()
+            if 'packages_count' in data:
+                lr.packages_count = (data.get('packages_count') or '').strip()
+            if 'weight' in data:
+                lr.weight = data.get('weight')
             if 'rate' in data:
                 lr.rate = data.get('rate')
             if data.get('gst_type'):
                 lr.gst_type = data.get('gst_type')
             lr.freight_basis = data.get('freight_basis') or lr.freight_basis
-            lr.freight_amount = data.get('freight_amount')
-            lr.show_freight_on_slip = bool(data.get('show_freight_on_slip', False))
-            lr.eway_bill_no = (data.get('eway_bill_no') or '').strip()
-            lr.remarks = (data.get('remarks') or '').strip()
+            if 'freight_amount' in data:
+                lr.freight_amount = data.get('freight_amount')
+            if 'show_freight_on_slip' in data:
+                lr.show_freight_on_slip = bool(data.get('show_freight_on_slip', False))
+            if 'eway_bill_no' in data:
+                lr.eway_bill_no = (data.get('eway_bill_no') or '').strip()
+            if 'remarks' in data:
+                lr.remarks = (data.get('remarks') or '').strip()
             if 'extra_data' in data and isinstance(data['extra_data'], dict):
                 lr.extra_data = data['extra_data']
 
             lr.full_clean()
             lr.save()
+
+            if lr.trip_id:
+                trip = lr.trip
+                trip_changed = False
+                if new_billed_party and trip.party_id != new_billed_party.pk:
+                    if (trip.amount_received or 0) > 0:
+                        raise ValidationError(
+                            f"Cannot change the billed party for Trip {trip.trip_number} because payments have already been recorded against it."
+                        )
+                    trip.party = new_billed_party
+                    trip_changed = True
+                if 'weight' in data and lr.weight != old_weight:
+                    trip.weight = lr.weight
+                    trip_changed = True
+                if 'rate' in data and lr.rate != old_rate and lr.rate is not None:
+                    trip.rate_per_ton = lr.rate
+                    trip_changed = True
+                if data.get('gst_type') and lr.gst_type != old_gst_type:
+                    trip.gst_type_snapshot = lr.gst_type
+                    trip_changed = True
+                if 'remarks' in data and lr.remarks != old_remarks:
+                    trip.notes = lr.remarks
+                    trip_changed = True
+                if not trip.route_id:
+                    if 'from_location' in data and lr.from_location != old_from:
+                        trip.pickup_location = lr.from_location
+                        trip_changed = True
+                    if 'to_location' in data and lr.to_location != old_to:
+                        trip.delivery_location = lr.to_location
+                        trip_changed = True
+
+                if trip_changed:
+                    trip._syncing_from_lr = True
+                    try:
+                        trip.save()
+                    finally:
+                        if hasattr(trip, '_syncing_from_lr'):
+                            delattr(trip, '_syncing_from_lr')
+
             return lr
 
     @classmethod
@@ -432,18 +628,22 @@ class LorryReceiptService:
             if lr.status == LorryReceipt.STATUS_CANCELLED:
                 return lr
 
+            trip = Trip.objects.filter(pk=lr.trip_id).first() if lr.trip_id else None
+            if trip and trip.is_billed:
+                raise ValidationError(
+                    f"Cannot cancel LR Slip {lr.lr_number} because Trip {trip.trip_number} is already billed. "
+                    "Delete the associated bill first."
+                )
+
             lr.status = LorryReceipt.STATUS_CANCELLED
             lr.cancelled_at = timezone.now()
             lr.cancelled_by = user
             lr.cancellation_reason = (reason or '').strip()[:300]
             lr.save(update_fields=['status', 'cancelled_at', 'cancelled_by', 'cancellation_reason', 'updated_at'])
 
-            if lr.trip_id:
-                trip = Trip.objects.filter(pk=lr.trip_id).first()
-                if trip and trip.lr_no == lr.lr_number:
-                    Trip.objects.filter(pk=trip.pk).update(lr_no=None)
-                    if not trip.is_billed:
-                        from ledger.models import BillTrip
-                        BillTrip.objects.filter(trip_id=trip.pk, lr_no=lr.lr_number).update(lr_no=None)
+            if trip and trip.lr_no == lr.lr_number:
+                Trip.objects.filter(pk=trip.pk).update(lr_no=None)
+                from ledger.models import BillTrip
+                BillTrip.objects.filter(trip_id=trip.pk, lr_no=lr.lr_number).update(lr_no=None)
 
             return lr

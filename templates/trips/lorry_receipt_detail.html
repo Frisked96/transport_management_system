@@ -28,23 +28,38 @@
 
     <div class="flex items-center gap-2">
         {% if not lr.is_cancelled %}
-            {% if perms.trips.change_lorryreceipt %}
-            <a href="{% url 'lorry-receipt-update' lr.pk %}" class="px-4 py-2 border border-slate-300 rounded-md bg-white text-slate-700 text-sm font-bold hover:bg-slate-50 transition-colors">
-                <i class="fa-regular fa-pen-to-square mr-2"></i>Edit LR Slip
-            </a>
-            {% endif %}
-            {% if perms.trips.delete_lorryreceipt %}
-            <form method="post" action="{% url 'lorry-receipt-cancel' lr.pk %}" onsubmit="return confirm('Cancel LR Slip {{ lr.lr_number|escapejs }}? Its LR number will remain permanently retired and cannot be reused.');" class="inline">
-                {% csrf_token %}
-                <input type="hidden" name="cancellation_reason" value="Cancelled by user">
-                <button type="submit" class="px-4 py-2 border border-rose-200 rounded-md bg-rose-50 text-rose-700 text-sm font-bold hover:bg-rose-100 transition-colors">
-                    <i class="fa-solid fa-ban mr-2"></i>Cancel LR
-                </button>
-            </form>
+            {% if lr.trip and lr.trip.is_billed %}
+            <span class="px-3 py-2 border border-amber-200 rounded-md bg-amber-50 text-amber-800 text-xs font-bold" title="Delete the associated bill first to edit or cancel this LR slip">
+                <i class="fa-solid fa-lock mr-1.5"></i>Locked (Trip Billed)
+            </span>
+            {% else %}
+                {% if perms.trips.change_lorryreceipt %}
+                <a href="{% url 'lorry-receipt-update' lr.pk %}" class="px-4 py-2 border border-slate-300 rounded-md bg-white text-slate-700 text-sm font-bold hover:bg-slate-50 transition-colors">
+                    <i class="fa-regular fa-pen-to-square mr-2"></i>Edit LR Slip
+                </a>
+                {% endif %}
+                {% if perms.trips.delete_lorryreceipt %}
+                <form method="post" action="{% url 'lorry-receipt-cancel' lr.pk %}" onsubmit="return confirm('Cancel LR Slip {{ lr.lr_number|escapejs }}? Its LR number will remain permanently retired and cannot be reused.');" class="inline">
+                    {% csrf_token %}
+                    <input type="hidden" name="cancellation_reason" value="Cancelled by user">
+                    <button type="submit" class="px-4 py-2 border border-rose-200 rounded-md bg-rose-50 text-rose-700 text-sm font-bold hover:bg-rose-100 transition-colors">
+                        <i class="fa-solid fa-ban mr-2"></i>Cancel LR
+                    </button>
+                </form>
+                {% endif %}
             {% endif %}
         {% endif %}
     </div>
 </div>
+
+{% if lr.trip and lr.trip.is_billed and not lr.is_cancelled %}
+<div class="mb-6 p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between text-amber-900">
+    <div>
+        <p class="font-bold text-sm"><i class="fa-solid fa-lock mr-2"></i>LR Slip Locked — Trip {{ lr.trip.trip_number }} is Already Billed</p>
+        <p class="text-xs mt-0.5">Neither this LR Slip nor its source Trip can be edited or cancelled while an invoice is attached. Delete the associated bill first to make corrections.</p>
+    </div>
+</div>
+{% endif %}
 
 {% if lr.is_cancelled %}
 <div class="mb-6 p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-center justify-between text-rose-800">

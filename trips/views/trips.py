@@ -380,6 +380,28 @@ class TripUpdateView(LoginRequiredMixin, PermissionRequiredMixin, UpdateView):
     template_name = 'trips/trip_form.html'
     permission_required = 'trips.change_trip'
 
+    def _redirect_if_billed(self, request):
+        trip = self.get_object()
+        if trip.is_billed:
+            messages.error(
+                request,
+                f"Trip {trip.trip_number} is already billed and cannot be edited. Delete the associated bill first."
+            )
+            return redirect('trip-detail', pk=trip.pk)
+        return None
+
+    def get(self, request, *args, **kwargs):
+        guard = self._redirect_if_billed(request)
+        if guard:
+            return guard
+        return super().get(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        guard = self._redirect_if_billed(request)
+        if guard:
+            return guard
+        return super().post(request, *args, **kwargs)
+
     def form_valid(self, form):
         response = super().form_valid(form)
         messages.success(self.request, 'Trip updated successfully!')

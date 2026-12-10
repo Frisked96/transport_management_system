@@ -376,20 +376,27 @@ class LorryReceiptCoreTests(TestCase):
                 },
             )
 
-        # Non-billing field edits still succeed even after trip is billed
-        LorryReceiptService.update_lorry_receipt(
-            updated_lr,
-            slip_data={
-                'trip_date': updated_lr.trip_date,
-                'vehicle_number': updated_lr.vehicle_number,
-                'billed_to': LorryReceipt.BILLED_CONSIGNEE,
-                'consignor_party': self.party_consignor,
-                'consignee_party': self.party_consignee,
-                'material_description': 'Steel Coils',
-            },
-        )
-        updated_lr.refresh_from_db()
-        self.assertEqual(updated_lr.material_description, 'Steel Coils')
+        # Once Trip is billed, ALL LR edits (even non-billing fields) and cancellation are blocked
+        with self.assertRaises(ValidationError):
+            LorryReceiptService.update_lorry_receipt(
+                updated_lr,
+                slip_data={
+                    'trip_date': updated_lr.trip_date,
+                    'vehicle_number': updated_lr.vehicle_number,
+                    'billed_to': LorryReceipt.BILLED_CONSIGNEE,
+                    'consignor_party': self.party_consignor,
+                    'consignee_party': self.party_consignee,
+                    'material_description': 'Steel Coils',
+                },
+            )
+        with self.assertRaises(ValidationError):
+            LorryReceiptService.cancel_lorry_receipt(updated_lr, user=self.user, reason='Too late')
+
+        # Once Trip is billed, non-financial trip edits are also blocked
+        trip.refresh_from_db()
+        trip.notes = 'Attempted edit after billing'
+        with self.assertRaises(ValidationError):
+            trip.save()
 
     def test_other_transporter_lr_and_optional_company_account(self):
         """
@@ -594,3 +601,153 @@ class LorryReceiptViewAndPermissionTests(TestCase):
         lr.refresh_from_db()
         self.assertTrue(lr.is_cancelled)
         self.assertTrue(LRNumberRegistry.objects.filter(company_account=self.firm, lr_number='VT-001').exists())
+
+    def test_bidirectional_sync_unbilled_and_locks_when_billed(self):
+        """
+        Unbilled Trip <-> LR edits sync cleanly in both directions;
+        once the Trip is billed, neither the Trip nor the LR can be edited or cancelled via views/forms/services.
+        """
+        from drivers.models import Driver
+        driver_user = User.objects.create_user('drv_sync', 'drv@example.com', 'pass1234')
+        driver = Driver.objects.create(user=driver_user, phone_number='9999988888')
+        route2 = Route.objects.create(
+            pickup_location='Delhi',
+            delivery_location='Jaipur',
+            route_type=Route.ROUTE_TYPE_INTRA,
+            default_rate=Decimal('1500.00'),
+        )
+        vehicle2 = Vehicle.objects.create(
+            registration_plate='RJ14VT0002',
+            make_model='Tata Signa',
+            ownership=Vehicle.OWNERSHIP_OWNED,
+            company_account=self.firm,
+        )
+        trip = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.consignor,
+            route=self.route,
+            date=date(2026, 12, 4),
+            revenue_type=Trip.REVENUE_PER_TON,
+            weight=Decimal('10.00'),
+            rate_per_ton=Decimal('1000.00'),
+            gst_type_snapshot='GST',
+            notes='Initial trip note',
+        )
+        lr = LorryReceiptService.create_from_trip(
+            trip,
+            self.firm,
+            slip_data={
+                'billed_to': LorryReceipt.BILLED_CONSIGNOR,
+                'consignor_party': self.consignor,
+                'consignee_party': self.consignee,
+            },
+        )
+        original_lr_number = lr.lr_number
+
+        # 1. TripForm locks lr_source, lr_no, company_account when active LR exists
+        trip_form = TripForm(instance=trip)
+        self.assertTrue(trip_form.fields['lr_source'].disabled)
+        self.assertTrue(trip_form.fields['lr_no'].disabled)
+        self.assertTrue(trip_form.fields['company_account'].disabled)
+
+        # Model validation also blocks switching lr_source to other or changing lr_no
+        trip.lr_source = Trip.LR_SOURCE_OTHER
+        with self.assertRaises(ValidationError):
+            trip.clean()
+        trip.refresh_from_db()
+
+        # 2. Updating Trip syncs to active LR
+        trip.date = date(2026, 12, 6)
+        trip.vehicle = vehicle2
+        trip.driver = driver
+        trip.route = route2
+        trip.party = self.consignee
+        trip.weight = Decimal('15.00')
+        trip.rate_per_ton = Decimal('1500.00')
+        trip.gst_type_snapshot = 'IGST'
+        trip.notes = 'Updated from trip'
+        trip.save()
+
+        lr.refresh_from_db()
+        self.assertEqual(lr.lr_number, original_lr_number)
+        self.assertEqual(lr.trip_date, date(2026, 12, 6))
+        self.assertEqual(lr.vehicle, vehicle2)
+        self.assertEqual(lr.vehicle_number, 'RJ14VT0002')
+        self.assertEqual(lr.driver, driver)
+        self.assertEqual(lr.driver_phone, '9999988888')
+        self.assertEqual(lr.from_location, 'Delhi')
+        self.assertEqual(lr.to_location, 'Jaipur')
+        self.assertEqual(lr.billed_party, self.consignee)
+        self.assertEqual(lr.consignor_party, self.consignee)
+        self.assertEqual(lr.weight, Decimal('15.00'))
+        self.assertEqual(lr.rate, Decimal('1500.00'))
+        self.assertEqual(lr.gst_type, 'IGST')
+        self.assertEqual(lr.remarks, 'Updated from trip')
+
+        # 3. Updating LR syncs back to unbilled Trip (and recalculates revenue/party)
+        LorryReceiptService.update_lorry_receipt(
+            lr,
+            slip_data={
+                'trip_date': lr.trip_date,
+                'vehicle_number': lr.vehicle_number,
+                'billed_to': LorryReceipt.BILLED_CONSIGNEE,
+                'consignor_party': self.consignor,
+                'consignee_party': self.consignee,
+                'weight': Decimal('20.00'),
+                'rate': Decimal('2000.00'),
+                'gst_type': LorryReceipt.GST_TYPE_NONE,
+                'remarks': 'Updated from LR',
+            },
+        )
+        trip.refresh_from_db()
+        self.assertEqual(trip.party, self.consignee)
+        self.assertEqual(trip.weight, Decimal('20.00'))
+        self.assertEqual(trip.rate_per_ton, Decimal('2000.00'))
+        self.assertEqual(trip.gst_type_snapshot, 'NONE')
+        self.assertEqual(trip.notes, 'Updated from LR')
+        self.assertEqual(trip.revenue_cached, Decimal('40000.00'))
+
+        # 4. Once billed, views & forms block editing Trip or LR and block cancelling LR
+        bill = Bill.objects.create(
+            issuer=self.firm,
+            party=self.consignee,
+            date=date(2026, 12, 7),
+            bill_type=Bill.TYPE_TRIP,
+        )
+        BillTrip.objects.create(bill=bill, trip=trip, lr_no=trip.lr_no)
+
+        admin = User.objects.create_superuser('admin_sync', 'admin_sync@example.com', 'pass1234')
+        self.client.force_login(admin)
+
+        trip_upd_get = self.client.get(reverse('trip-update', args=[trip.pk]))
+        self.assertRedirects(trip_upd_get, reverse('trip-detail', args=[trip.pk]))
+        trip_upd_post = self.client.post(reverse('trip-update', args=[trip.pk]), {'notes': 'Hack'})
+        self.assertRedirects(trip_upd_post, reverse('trip-detail', args=[trip.pk]))
+
+        lr_upd_get = self.client.get(reverse('lorry-receipt-update', args=[lr.pk]))
+        self.assertRedirects(lr_upd_get, reverse('lorry-receipt-detail', args=[lr.pk]))
+        lr_upd_post = self.client.post(reverse('lorry-receipt-update', args=[lr.pk]), {'remarks': 'Hack'})
+        self.assertRedirects(lr_upd_post, reverse('lorry-receipt-detail', args=[lr.pk]))
+
+        lr_cancel_post = self.client.post(reverse('lorry-receipt-cancel', args=[lr.pk]), {'cancellation_reason': 'Hack'})
+        self.assertRedirects(lr_cancel_post, reverse('lorry-receipt-detail', args=[lr.pk]))
+        lr.refresh_from_db()
+        self.assertEqual(lr.status, LorryReceipt.STATUS_ACTIVE)
+
+        billed_trip_form = TripForm(instance=trip, data={'notes': 'Hack'})
+        self.assertFalse(billed_trip_form.is_valid())
+        billed_lr_form = LorryReceiptUpdateForm(instance=lr, data={'remarks': 'Hack'})
+        self.assertFalse(billed_lr_form.is_valid())
+
+    def test_lr_views_handle_invalid_query_params_gracefully(self):
+        """Malformed filter or AJAX query parameters do not trigger 500 errors."""
+        self.client.force_login(self.lr_user)
+        list_resp = self.client.get(reverse('lorry-receipt-list'), {
+            'company_account': 'not-an-id',
+            'start_date': 'invalid-date',
+            'end_date': '99/99/9999',
+        })
+        self.assertEqual(list_resp.status_code, 200)
+
+        ajax_resp = self.client.get(reverse('get-next-lr-number'), {'company_account_id': 'bad-id'})
+        self.assertEqual(ajax_resp.status_code, 400)

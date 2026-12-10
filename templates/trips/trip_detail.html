@@ -32,7 +32,11 @@
             </div>
         </div>
         <div class="flex items-center gap-2">
-            {% if perms.trips.change_trip %}
+            {% if trip.is_billed %}
+            <span class="px-3 py-2 border border-amber-200 rounded-md bg-amber-50 text-amber-800 text-xs font-bold" title="Delete the associated bill first to edit this trip or its LR slip">
+                <i class="fa-solid fa-lock mr-1.5"></i>Billed (Locked)
+            </span>
+            {% elif perms.trips.change_trip %}
             <a href="{% url 'trip-update' trip.pk %}" class="px-4 py-2 border border-slate-300 rounded-md bg-white text-slate-700 text-sm font-bold hover:bg-slate-50 transition-colors">
                 <i class="fa-regular fa-pen-to-square mr-2"></i>Edit
             </a>

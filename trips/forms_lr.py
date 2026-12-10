@@ -323,6 +323,11 @@ class LorryReceiptUpdateForm(_BaseLorryReceiptFormMixin, forms.ModelForm):
 
     def clean(self):
         cleaned_data = super().clean()
+        if self.instance and self.instance.trip_id and self.instance.trip.is_billed:
+            raise ValidationError(
+                f"Cannot edit LR Slip {self.instance.lr_number} because Trip {self.instance.trip.trip_number} is already billed. "
+                "Delete the associated bill first."
+            )
         cleaned_data = self._validate_consignor_consignee(cleaned_data)
 
         if not self.errors and self.instance and self.instance.trip_id:

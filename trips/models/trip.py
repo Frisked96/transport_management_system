@@ -263,37 +263,67 @@ class Trip(models.Model):
         from ledger.services import TripFinancialService
         return TripFinancialService.sync_trip_accrual(self)
 
+    def _validate_billed_and_lr_locks(self, old_instance):
+        """Enforce immutability on billed trips and active LR ownership/number fields."""
+        if not old_instance:
+            return
+
+        if self.is_billed:
+            locked_fields = [
+                ('date', 'date'),
+                ('company_account_id', 'company_account'),
+                ('lr_source', 'lr_source'),
+                ('lr_no', 'lr_no'),
+                ('vehicle_id', 'vehicle'),
+                ('driver_id', 'driver'),
+                ('party_id', 'party'),
+                ('route_id', 'route'),
+                ('gst_type_snapshot', 'gst_type_snapshot'),
+                ('revenue_type', 'revenue_type'),
+                ('pickup_location', 'pickup_location'),
+                ('delivery_location', 'delivery_location'),
+                ('weight', 'weight'),
+                ('rate_per_ton', 'rate_per_ton'),
+                ('vendor_hire_amount', 'vendor_hire_amount'),
+                ('notes', 'notes'),
+            ]
+            changed_names = []
+            for attr, field_name in locked_fields:
+                if getattr(old_instance, attr) != getattr(self, attr):
+                    try:
+                        changed_names.append(str(self._meta.get_field(field_name).verbose_name))
+                    except Exception:
+                        changed_names.append(field_name)
+
+            if changed_names:
+                raise ValidationError(
+                    f"Cannot edit {', '.join(changed_names)} for Trip {self.trip_number} as it is already billed. "
+                    "Delete the associated bill first to make corrections."
+                )
+        elif not getattr(self, '_syncing_from_lr', False):
+            active_lr = self.active_lorry_receipt
+            if active_lr:
+                if self.lr_source == self.LR_SOURCE_OTHER:
+                    raise ValidationError({
+                        'lr_source': "Cannot switch LR Source to 'Other Transporter's LR' while an active LR Slip exists. Cancel the LR Slip first."
+                    })
+                if (self.lr_no or '') != (active_lr.lr_number or ''):
+                    raise ValidationError({
+                        'lr_no': f"LR Number is managed by active LR Slip ({active_lr.lr_number}) and cannot be modified here."
+                    })
+
     def clean(self):
         """
-        Custom validation to prevent changes to billed trips.
+        Custom validation to prevent changes to billed trips or active LR-owned fields.
         """
         super().clean()
-        if self.pk and self.is_billed:
+        if self.pk:
             try:
                 old_instance = getattr(self, '_old_instance', None)
                 if old_instance is None:
                     old_instance = Trip.objects.get(pk=self.pk)
                     self._old_instance = old_instance
-                
-                financial_fields = ['weight', 'rate_per_ton', 'revenue_type', 'route', 'party', 'gst_type_snapshot']
-                changed_fields = []
-                for field in financial_fields:
-                    if getattr(old_instance, field) != getattr(self, field):
-                        changed_fields.append(field)
-                
-                if changed_fields:
-                    # Use verbose names for the error message
-                    field_names = []
-                    for f in changed_fields:
-                        try:
-                            field_names.append(str(self._meta.get_field(f).verbose_name))
-                        except:
-                            field_names.append(f)
-
-                    raise ValidationError(
-                        f"Cannot change {', '.join(field_names)} as this trip is already billed. "
-                        "Delete the associated bill first to make corrections."
-                    )
+                self._validate_billed_and_lr_locks(old_instance)
             except Trip.DoesNotExist:
                 pass
 
@@ -334,6 +364,9 @@ class Trip(models.Model):
             except Trip.DoesNotExist:
                 # If the trip was deleted, we shouldn't be saving it
                 return
+
+        if not is_new:
+            self._validate_billed_and_lr_locks(old_instance)
 
         # Sync locations and GST snapshot from route if provided
         if self.route:
@@ -401,25 +434,6 @@ class Trip(models.Model):
                     suffix = self.trip_number[last_dash_idx+1:]
                     self.trip_number = f"{reg_plate}-{suffix}"
 
-        # Restrict changing Party or financial fields if Trip is Billed
-        if not is_new:
-            if self.is_billed:
-                # Check for financial changes
-                financial_fields = ['weight', 'rate_per_ton', 'revenue_type', 'route', 'gst_type_snapshot']
-                changed_fields = []
-                for field in financial_fields:
-                    if getattr(old_instance, field) != getattr(self, field):
-                        changed_fields.append(field)
-                
-                if changed_fields:
-                    raise ValidationError(
-                        f"Cannot change {', '.join(changed_fields)} for Trip {self.trip_number} as it is already billed. "
-                        "Delete the bill first to make corrections."
-                    )
-
-                if old_instance.party != self.party:
-                    raise ValidationError(f"Cannot change Party for Trip {self.trip_number} as it is already billed.")
-
         # Update revenue caches before save unless already updating them
         if not getattr(self, '_updating_financial_caches', False):
             self._bypass_cache = True
@@ -429,7 +443,7 @@ class Trip(models.Model):
                 total_rev = rev + gst
                 received = self.calculate_amount_received() if self.pk else Decimal('0')
                 outstanding = total_rev - received
-                
+
                 if total_rev <= 0:
                     status = self.PAYMENT_STATUS_UNPAID
                 elif received >= total_rev:
@@ -448,7 +462,6 @@ class Trip(models.Model):
             finally:
                 del self._bypass_cache
 
-        
         # Perform the actual save
         super().save(*args, **kwargs)
 
@@ -471,6 +484,11 @@ class Trip(models.Model):
 
         # Sync to Ledger
         self.sync_ledger_invoice()
+
+        # Sync changes from unbilled Trip to its active LR Slip
+        if not is_new and not getattr(self, '_syncing_from_lr', False) and not self.is_billed:
+            from trips.services import LorryReceiptService
+            LorryReceiptService.sync_from_trip(self, old_instance=old_instance)
 
         # Clean up transient instance variables
         for attr in ('_is_billed_cache', '_associated_bill_cache', '_creditor_bill_cache', '_old_instance', '_date_changed', '_vehicle_changed'):

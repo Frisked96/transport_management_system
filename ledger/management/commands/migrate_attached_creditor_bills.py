@@ -125,8 +125,9 @@ class Command(BaseCommand):
             if zero_hire_count > 0:
                 self.stdout.write("\nBackfilling vendor_hire_amount from trip.revenue_cached...")
                 for trip in zero_hire_trips.select_related('route'):
-                    trip.vendor_hire_amount = trip.revenue_cached or Decimal('0.00')
-                    trip.save(update_fields=['vendor_hire_amount'])
+                    Trip.objects.filter(pk=trip.pk).update(
+                        vendor_hire_amount=trip.revenue_cached or Decimal('0.00')
+                    )
                 self.stdout.write(self.style.SUCCESS(f"✓ Backfilled {zero_hire_count} trips with base freight revenue."))
 
             # Step B: Sync each customer bill

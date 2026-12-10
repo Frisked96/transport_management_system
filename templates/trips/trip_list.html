@@ -357,7 +357,7 @@
                                 {% elif not trip.is_other_transporter_lr and perms.trips.add_lorryreceipt %}
                                 <a href="{% url 'lorry-receipt-create-from-trip' trip.pk %}" class="text-slate-400 hover:text-indigo-600" title="Generate LR Slip"><i class="fa-solid fa-file-circle-plus"></i></a>
                                 {% endif %}
-                                {% if perms.trips.change_trip %}
+                                {% if perms.trips.change_trip and not trip.annotated_is_billed %}
                                 <a href="{% url 'trip-update' trip.pk %}" class="text-slate-400 hover:text-blue-600" title="Edit"><i class="fa-regular fa-pen-to-square"></i></a>
                                 {% endif %}
                                 {% if perms.trips.delete_trip %}
