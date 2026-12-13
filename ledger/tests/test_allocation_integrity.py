@@ -436,3 +436,106 @@ class AllocationIntegrityAndHandoffTests(TestCase):
         self.assertEqual(bill.payment_status_cached, Bill.PAYMENT_STATUS_PARTIAL)
         self.assertEqual(trip.amount_received_cached, Decimal('25000.00'))
         self.assertEqual(trip.outstanding_balance_cached, Decimal('15000.00'))
+
+    def test_changing_trip_party_updates_accrual_in_place_without_duplicates(self):
+        """
+        Verify that changing a trip's party updates the canonical accrual in-place
+        without leaving an orphaned active accrual on the old party.
+        """
+        old_party = Party.objects.create(name='Old Customer Co', party_type=Party.TYPE_DEBTOR)
+        new_party = Party.objects.create(name='New Customer Co', party_type=Party.TYPE_DEBTOR)
+        trip = Trip.objects.create(
+            vehicle=self.owned_vehicle,
+            party=old_party,
+            date=datetime.date(2026, 10, 15),
+            gst_type_snapshot=Bill.GST_TYPE_NONE,
+            revenue_type=Trip.REVENUE_FIXED,
+            rate_per_ton=Decimal('40000.00'),
+        )
+        old_party.refresh_from_db()
+        self.assertEqual(old_party.current_balance_cached, Decimal('40000.00'))
+
+        trip.party = new_party
+        trip.save()
+
+        active_recs = list(
+            FinancialRecord.objects.filter(
+                associated_trip=trip,
+                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+            )
+        )
+        self.assertEqual(len(active_recs), 1)
+        self.assertEqual(active_recs[0].party_id, new_party.pk)
+
+        old_party.refresh_from_db()
+        new_party.refresh_from_db()
+        self.assertEqual(old_party.current_balance_cached, Decimal('0.00'))
+        self.assertEqual(new_party.current_balance_cached, Decimal('40000.00'))
+
+    def test_repair_duplicate_trip_accruals_command_dry_run_and_apply(self):
+        """
+        Verify repair_duplicate_trip_accruals cleans up legacy duplicate accruals
+        on old parties, archives empty orphan vouchers, and fixes party balances.
+        """
+        from ledger.services import VoucherService
+
+        old_party = Party.objects.create(name='Legacy Old Party', party_type=Party.TYPE_DEBTOR)
+        new_party = Party.objects.create(name='Current Trip Party', party_type=Party.TYPE_DEBTOR)
+        trip = Trip.objects.create(
+            vehicle=self.owned_vehicle,
+            party=new_party,
+            date=datetime.date(2026, 9, 21),
+            gst_type_snapshot=Bill.GST_TYPE_NONE,
+            revenue_type=Trip.REVENUE_FIXED,
+            rate_per_ton=Decimal('45000.00'),
+        )
+        # Inject legacy duplicate accrual belonging to old_party on its own orphan voucher
+        orphan_voucher = VoucherService.create_voucher(
+            date=trip.date,
+            voucher_type=FinancialVoucher.VOUCHER_TYPE_TRIP_ACCRUAL,
+            party=old_party,
+            description='Legacy orphan accrual',
+        )
+        stale_fr = FinancialRecord.objects.create(
+            associated_trip=trip,
+            record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+            party=old_party,
+            date=trip.date,
+            category=self.cat_trip_pay,
+            amount=Decimal('45000.00'),
+            voucher=orphan_voucher,
+            verification_status=FinancialVoucher.STATUS_VERIFIED,
+        )
+        orphan_voucher.verification_status = FinancialVoucher.STATUS_VERIFIED
+        orphan_voucher.update_totals(save=False)
+        orphan_voucher.save()
+
+        old_party.refresh_from_db()
+        self.assertEqual(old_party.current_balance_cached, Decimal('45000.00'))
+
+        # Dry-run must leave DB untouched
+        out_dry = io.StringIO()
+        call_command('repair_duplicate_trip_accruals', stdout=out_dry)
+        stale_fr.refresh_from_db()
+        self.assertFalse(stale_fr.is_deleted)
+
+        # --apply removes duplicate, archives empty orphan voucher, refreshes old_party
+        out_apply = io.StringIO()
+        call_command('repair_duplicate_trip_accruals', apply=True, stdout=out_apply)
+        stale_fr.refresh_from_db()
+        orphan_voucher.refresh_from_db()
+        old_party.refresh_from_db()
+        new_party.refresh_from_db()
+
+        self.assertTrue(stale_fr.is_deleted)
+        self.assertEqual(orphan_voucher.verification_status, FinancialVoucher.STATUS_DELETED)
+        self.assertEqual(orphan_voucher.total_settled_amount, Decimal('0.00'))
+        self.assertEqual(old_party.current_balance_cached, Decimal('0.00'))
+        self.assertEqual(new_party.current_balance_cached, Decimal('45000.00'))
+        self.assertEqual(
+            FinancialRecord.objects.filter(
+                associated_trip=trip,
+                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+            ).count(),
+            1,
+        )
