@@ -452,3 +452,206 @@ class LedgerPerformanceOptimizationTests(TestCase):
         self.assertEqual(t2.amount_received_cached, expected_t2)
         self.assertEqual(t1.payment_status_cached, Trip.PAYMENT_STATUS_PARTIAL)
         self.assertEqual(t2.payment_status_cached, Trip.PAYMENT_STATUS_PARTIAL)
+
+    def test_account_detail_pagination_and_query_budget(self):
+        """CompanyAccountDetailView paginates at 50 and prefetches allocations with O(1) queries."""
+        from ledger.models import BillAllocation, TripAllocation
+
+        bill = Bill.objects.create(
+            issuer=self.account,
+            party=self.party,
+            date=timezone.now().date(),
+            bill_type=Bill.TYPE_STANDARD,
+            amount_override=Decimal('50000.00'),
+            use_roundoff=False,
+        )
+        trips = [self._create_trip() for _ in range(15)]
+
+        # Create 60 cash/bank transactions with both TripAllocation & BillAllocation links
+        for i in range(60):
+            rec = FinancialRecord.objects.create(
+                date=timezone.now().date(),
+                account=self.account,
+                party=self.party,
+                category=self.cat_trip if i % 2 == 0 else self.cat_inv,
+                amount=Decimal('500.00'),
+            )
+            if i % 2 == 0:
+                TripAllocation.objects.create(
+                    financial_record=rec,
+                    trip=trips[i % len(trips)],
+                    amount=Decimal('500.00'),
+                )
+            else:
+                BillAllocation.objects.create(
+                    financial_record=rec,
+                    bill=bill,
+                    amount=Decimal('500.00'),
+                )
+
+        url = reverse('account-detail', kwargs={'pk': self.account.pk})
+        # Warm session / auth once
+        self.client.get(url)
+        with CaptureQueriesContext(connection) as ctx:
+            resp = self.client.get(url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.context['financial_records']), 50)
+        self.assertTrue(resp.context['financial_records'].has_next())
+        self.assertLessEqual(len(ctx), 25)
+
+    def test_party_detail_running_balance_parity_and_query_budget(self):
+        """
+        PartyDetailView scalar running-balance calculation matches FinancialRecord.debit_amount/credit_amount
+        for Debtor, Creditor, and Both parties while keeping query count constant across allocations.
+        """
+        from ledger.models import BillAllocation
+
+        cat_out, _ = TransactionCategory.objects.get_or_create(
+            name='Payment Out', defaults={'type': TransactionCategory.TYPE_EXPENSE}
+        )
+        cat_exp, _ = TransactionCategory.objects.get_or_create(
+            name='Other Expense', defaults={'type': TransactionCategory.TYPE_EXPENSE}
+        )
+        cat_tds, _ = TransactionCategory.objects.get_or_create(
+            name='TDS', defaults={'type': TransactionCategory.TYPE_INCOME}
+        )
+        cat_cn, _ = TransactionCategory.objects.get_or_create(
+            name='Credit Note', defaults={'type': TransactionCategory.TYPE_INCOME}
+        )
+        cat_dn, _ = TransactionCategory.objects.get_or_create(
+            name='Debit Note', defaults={'type': TransactionCategory.TYPE_EXPENSE}
+        )
+
+        # Create bill, CN, DN, and multiple allocated payments for Debtor, Creditor, and Both
+        for ptype in [Party.TYPE_DEBTOR, Party.TYPE_CREDITOR, Party.TYPE_BOTH]:
+            party = self.party if ptype == Party.TYPE_DEBTOR else Party.objects.create(
+                name=f'Test {ptype}', party_type=ptype, opening_balance=Decimal('1500.00')
+            )
+            bill = Bill.objects.create(
+                issuer=self.account,
+                party=party,
+                date=timezone.now().date(),
+                bill_type=Bill.TYPE_STANDARD,
+                amount_override=Decimal('20000.00'),
+                use_roundoff=False,
+            )
+            Bill.objects.create(
+                issuer=self.account,
+                party=party,
+                date=timezone.now().date(),
+                bill_type=Bill.TYPE_STANDARD,
+                category=cat_cn if ptype != Party.TYPE_CREDITOR else cat_dn,
+                original_bill=bill,
+                amount_override=Decimal('1000.00'),
+                use_roundoff=False,
+            )
+            for _ in range(15):
+                pay = FinancialRecord.objects.create(
+                    date=timezone.now().date(),
+                    account=self.account,
+                    party=party,
+                    category=cat_out if ptype == Party.TYPE_CREDITOR else self.cat_inv,
+                    amount=Decimal('500.00'),
+                )
+                BillAllocation.objects.create(financial_record=pay, bill=bill, amount=Decimal('500.00'))
+            FinancialRecord.objects.create(
+                date=timezone.now().date(),
+                party=party,
+                category=cat_tds,
+                amount=Decimal('200.00'),
+            )
+            FinancialRecord.objects.create(
+                date=timezone.now().date(),
+                account=self.account,
+                party=party,
+                category=cat_exp,
+                amount=Decimal('300.00'),
+            )
+
+            # Reference calculation using full model instances
+            chron = list(
+                party.financial_records.select_related('category', 'party', 'associated_bill__category')
+                .order_by('date', 'created_at', 'id')
+            )
+            expected_by_id = {}
+            bal = party.opening_balance
+            for r in chron:
+                bal += (r.debit_amount or Decimal('0')) - (r.credit_amount or Decimal('0'))
+                expected_by_id[r.id] = bal
+
+            url = reverse('party-detail', kwargs={'pk': party.pk})
+            self.client.get(url)
+            with CaptureQueriesContext(connection) as ctx:
+                resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 200)
+            self.assertLessEqual(len(ctx), 30)
+            for rec in resp.context['financial_records']:
+                self.assertEqual(rec.running_balance, expected_by_id[rec.id])
+
+    def test_document_list_vehicle_detail_trip_detail_and_summary_query_budgets(self):
+        """
+        Regression test guaranteeing bounded query counts across document-list,
+        vehicle-detail, trip-detail, manager-dashboard, and financial-summary.
+        """
+        from datetime import timedelta
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from documents.models import Document, DocumentFile, DocumentRenewal
+        from fleet.models import MaintenanceRecord
+
+        today = timezone.now().date()
+        # Give existing vehicle renewals & files across its documents
+        for idx, doc in enumerate(self.vehicle.documents.all()):
+            doc.expiry_date = today + timedelta(days=5 if idx % 2 == 0 else -3)
+            doc.save()
+            ren = DocumentRenewal.objects.create(
+                document=doc,
+                valid_from=today - timedelta(days=30),
+                valid_to=doc.expiry_date,
+                cost=Decimal('1000.00'),
+                payment_date=today - timedelta(days=30),
+                company_account=self.account,
+                receipt_file=SimpleUploadedFile(f'rec_{idx}.pdf', b'%PDF-1.4\n', content_type='application/pdf'),
+            )
+            DocumentFile.objects.create(
+                document=doc,
+                renewal=ren,
+                file=SimpleUploadedFile(f'file_{idx}.pdf', b'%PDF-1.4\n', content_type='application/pdf'),
+                upload_status='completed',
+            )
+        MaintenanceRecord.objects.create(
+            vehicle=self.vehicle,
+            name='Service Check',
+            is_completed=False,
+            expiry_date=today + timedelta(days=10),
+        )
+        t1 = self._create_trip()
+        self._create_trip()
+        FinancialRecord.objects.create(
+            date=today,
+            account=self.account,
+            party=self.party,
+            category=self.cat_inv,
+            amount=Decimal('2500.00'),
+        )
+
+        # Warm session / auth
+        self.client.get(reverse('trip-list'))
+
+        budgets = [
+            (reverse('document-list'), 22),
+            (reverse('vehicle-detail', kwargs={'pk': self.vehicle.pk}), 30),
+            (reverse('trip-detail', kwargs={'pk': t1.pk}), 28),
+            (reverse('manager-dashboard'), 22),
+            (reverse('financial-summary'), 18),
+        ]
+        for url, max_q in budgets:
+            with CaptureQueriesContext(connection) as ctx:
+                resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 200, f"Unexpected status for {url}")
+            self.assertLessEqual(len(ctx), max_q, f"{url} exceeded query budget: {len(ctx)} > {max_q}")
+
+    def test_gzip_middleware_compresses_html_when_accepted(self):
+        """GZipMiddleware compresses responses for clients sending Accept-Encoding: gzip."""
+        resp = self.client.get(reverse('financial-summary'), headers={'Accept-Encoding': 'gzip'})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers.get('Content-Encoding'), 'gzip')

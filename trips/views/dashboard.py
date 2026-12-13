@@ -139,7 +139,11 @@ def manager_dashboard(request):
         expiry_date__lte=current_date + timedelta(days=7)
     ).values('vehicle').distinct().count()
     
-    recent_trips = Trip.objects.with_payment_info().order_by('-created_at')[:10]
+    recent_trips = list(
+        Trip.objects.with_payment_info()
+        .select_related('vehicle', 'driver__user')
+        .order_by('-created_at')[:10]
+    )
     vehicles_in_maintenance = Vehicle.objects.filter(status=Vehicle.STATUS_MAINTENANCE).count()
     
     context = {

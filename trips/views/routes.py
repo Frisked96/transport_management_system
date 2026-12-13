@@ -429,7 +429,8 @@ class RouteDashboardView(LoginRequiredMixin, PermissionRequiredMixin, DetailView
         trips_with_tolls_count = toll_stats['trips_with_tolls_count']
         toll_map = toll_stats['toll_map']
 
-        # 3. Overall Route Aggregate Metrics
+        # 3. Overall Route Aggregate Metrics (single pass)
+        per_ton_q = Q(revenue_type=Trip.REVENUE_PER_TON)
         agg = trips_qs.aggregate(
             total_trips=Count('id'),
             total_weight=Sum('weight'),
@@ -437,6 +438,8 @@ class RouteDashboardView(LoginRequiredMixin, PermissionRequiredMixin, DetailView
             avg_rate=Avg('rate_per_ton'),
             min_rate=Min('rate_per_ton'),
             max_rate=Max('rate_per_ton'),
+            per_ton_rev=Sum('revenue_cached', filter=per_ton_q),
+            per_ton_wt=Sum('weight', filter=per_ton_q),
         )
 
         total_trips = agg['total_trips'] or 0
@@ -447,13 +450,8 @@ class RouteDashboardView(LoginRequiredMixin, PermissionRequiredMixin, DetailView
         max_rate = agg['max_rate'] or Decimal('0')
 
         # Weighted Average Rate: Total Revenue / Total Weight (for per-ton trips)
-        per_ton_trips = trips_qs.filter(revenue_type=Trip.REVENUE_PER_TON)
-        per_ton_agg = per_ton_trips.aggregate(
-            rev=Sum('revenue_cached'),
-            wt=Sum('weight')
-        )
-        if per_ton_agg['wt'] and per_ton_agg['wt'] > 0:
-            weighted_avg_rate = (per_ton_agg['rev'] or Decimal('0')) / per_ton_agg['wt']
+        if agg['per_ton_wt'] and agg['per_ton_wt'] > 0:
+            weighted_avg_rate = (agg['per_ton_rev'] or Decimal('0')) / agg['per_ton_wt']
         else:
             weighted_avg_rate = avg_rate
 

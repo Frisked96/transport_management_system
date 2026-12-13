@@ -174,6 +174,11 @@ class Document(models.Model):
 
     @property
     def total_expenses(self):
+        if hasattr(self, '_prefetched_objects_cache') and 'renewals' in self._prefetched_objects_cache:
+            renewals = list(self.renewals.all())
+            if renewals:
+                return sum((r.cost or 0) for r in renewals)
+            return self.cost or 0
         total = self.renewals.aggregate(total=models.Sum('cost'))['total']
         if total is not None:
             return total
@@ -220,6 +225,13 @@ class Document(models.Model):
     @property
     def latest_renewal(self):
         """Returns the most recent renewal/validity record for this document"""
+        if hasattr(self, '_prefetched_objects_cache') and 'renewals' in self._prefetched_objects_cache:
+            renewals = list(self.renewals.all())
+            if not renewals:
+                return None
+            from datetime import date
+            min_date = date.min
+            return max(renewals, key=lambda r: (r.valid_to or min_date, r.created_at))
         return self.renewals.order_by('-valid_to', '-created_at').first()
 
     def sync_to_history(self, user=None, payment_date=None, company_account=None, update_payment_meta=False):

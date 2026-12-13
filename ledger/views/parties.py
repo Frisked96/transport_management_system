@@ -116,40 +116,75 @@ class PartyDetailView(LoginRequiredMixin, PermissionRequiredMixin, BaseLedgerPer
         ledger_page_num = self.request.GET.get('ledger_page', 1)
         ledger_page_size = 50
 
-        # Get all records in CHRONOLOGICAL order to calculate running balance accurately
-        records_qs = self.object.financial_records.select_related(
-            'category',
-            'account',
-            'associated_tyre',
-            'associated_trip',
-            'associated_bill',
-            'associated_bill__category',
-            'associated_bill__original_bill'
-        ).order_by('date', 'created_at')
-
-        # We still need to calculate the running balance for ALL records up to the current page.
-        # For performance with very large ledgers, this might need optimization, 
-        # but for now, we calculate it in-memory for the current set.
-        all_records = list(records_qs)
+        # Compute running balances using lightweight scalar tuples so only the current
+        # page's FinancialRecord objects are instantiated from the database.
+        party_type = self.object.party_type
+        chronological_rows = list(
+            self.object.financial_records.order_by('date', 'created_at', 'id').values_list(
+                'id',
+                'amount',
+                'record_type',
+                'category__name',
+                'category__type',
+                'associated_bill__category__name',
+                'associated_bill__customer_bill_id',
+            )
+        )
         running_bal = self.object.opening_balance
-        for rec in all_records:
-            debit = rec.debit_amount or Decimal('0')
-            credit = rec.credit_amount or Decimal('0')
-            running_bal += (debit - credit)
-            rec.running_balance = running_bal
+        id_and_balances = []
+        for rec_id, amount, record_type, cat_name, cat_type, bill_cat_name, customer_bill_id in chronological_rows:
+            debit, credit = FinancialRecord.compute_party_debit_credit(
+                party_type=party_type,
+                amount=amount,
+                is_invoice=(record_type == FinancialRecord.RECORD_TYPE_INVOICE),
+                cat_name=cat_name,
+                cat_type=cat_type,
+                bill_cat_name=bill_cat_name,
+                is_lorry_hire_bill=(customer_bill_id is not None),
+            )
+            running_bal += (debit or Decimal('0')) - (credit or Decimal('0'))
+            id_and_balances.append((rec_id, running_bal))
 
-        # Sort back to newest-first
-        all_records.reverse()
-
-        ledger_paginator = Paginator(all_records, ledger_page_size)
+        # Sort back to newest-first and paginate before hydrating full model instances
+        id_and_balances.reverse()
+        ledger_paginator = Paginator(id_and_balances, ledger_page_size)
         ledger_page = ledger_paginator.get_page(ledger_page_num)
 
-        # Efficiently prefetch allocations & trips only for the current page slice
-        prefetch_related_objects(
-            ledger_page.object_list,
-            'allocations__trip__bills__party',
-            'associated_trip__bills__party'
-        )
+        page_pairs = list(ledger_page.object_list)
+        if page_pairs:
+            page_ids = [rec_id for rec_id, _ in page_pairs]
+            records_by_id = self.object.financial_records.select_related(
+                'category',
+                'party',
+                'account',
+                'paid_by_party',
+                'adjustment_target_party',
+                'associated_tyre',
+                'associated_trip',
+                'associated_bill',
+                'associated_bill__category',
+                'associated_bill__original_bill',
+            ).in_bulk(page_ids)
+            page_records = []
+            for rec_id, bal in page_pairs:
+                rec = records_by_id.get(rec_id)
+                if rec is not None:
+                    rec.running_balance = bal
+                    page_records.append(rec)
+
+            # Prefetch linked allocations & trips only for the current page slice
+            prefetch_related_objects(
+                page_records,
+                'bill_allocations__bill',
+                'bill_allocations__bill__original_bill',
+                'allocations__trip__bills__party',
+                'allocations__trip__bills__category',
+                'associated_trip__bills__party',
+                'associated_trip__bills__category',
+            )
+            ledger_page.object_list = page_records
+        else:
+            ledger_page.object_list = []
 
         context['financial_records'] = ledger_page
         context['ledger_page_obj'] = ledger_page
@@ -613,15 +648,38 @@ def get_party_bills(request):
 
         bills_qs = Bill.objects.filter(
             base_filter
-        ).select_related('issuer', 'category', 'party').prefetch_related(
-            'bill_trips__trip__vehicle',
-        ).filter(
+        ).select_related('issuer', 'category', 'party').filter(
             models.Q(category__isnull=True) | ~models.Q(category__name__in=['Credit Note', 'Debit Note'])
         ).order_by('-date', '-id')
 
+        bills_list = list(bills_qs)
+        veh_map = {}
+        if bills_list:
+            bill_ids = [b.id for b in bills_list]
+            seen_v_by_bill = {}
+            for b_id, bt_lr, trip_lr, v_id, v_plate in BillTrip.objects.filter(
+                bill_id__in=bill_ids
+            ).values_list(
+                'bill_id',
+                'lr_no',
+                'trip__lr_no',
+                'trip__vehicle_id',
+                'trip__vehicle__registration_plate',
+            ):
+                if not v_id:
+                    continue
+                seen = seen_v_by_bill.setdefault(b_id, set())
+                if v_id not in seen:
+                    seen.add(v_id)
+                    veh_map.setdefault(b_id, []).append({
+                        'id': v_id,
+                        'plate': v_plate or '',
+                        'lr_no': bt_lr or trip_lr or '',
+                    })
+
         data = []
-        for bill in bills_qs:
-            # Python-side calculation using optimized prefetch data
+        for bill in bills_list:
+            # Python-side calculation using prefetched / cached bill values
             orig_outstanding = bill.outstanding_balance
             contributed = record_contributions.get(bill.id, Decimal('0'))
             adj_outstanding = max(Decimal('0'), orig_outstanding + contributed)
@@ -629,17 +687,6 @@ def get_party_bills(request):
             # Skip paid bills UNLESS specifically requested to include it (for editing)
             if unpaid_only and bill.id not in include_ids and adj_outstanding <= 0:
                 continue
-                
-            veh_list = []
-            seen_v = set()
-            for bt in bill.bill_trips.all():
-                if bt.trip and bt.trip.vehicle_id and bt.trip.vehicle_id not in seen_v:
-                    seen_v.add(bt.trip.vehicle_id)
-                    veh_list.append({
-                        'id': bt.trip.vehicle_id,
-                        'plate': bt.trip.vehicle.registration_plate if bt.trip.vehicle else '',
-                        'lr_no': bt.lr_no or (bt.trip.lr_no if bt.trip else '') or ''
-                    })
 
             data.append({
                 'id': bill.id,
@@ -649,7 +696,7 @@ def get_party_bills(request):
                 'total': float(bill.rounded_total),
                 'subtotal': float(bill.subtotal),
                 'label': f"{bill.bill_number or 'Draft'} - {bill.date.strftime('%d/%m/%Y')} (Pending: ₹{adj_outstanding:,.2f})",
-                'vehicles': veh_list
+                'vehicles': veh_map.get(bill.id, [])
             })
 
         return JsonResponse({'bills': data})

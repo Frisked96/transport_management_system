@@ -7,7 +7,8 @@ from django.contrib.auth.decorators import login_required
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse_lazy
 from django.contrib import messages
-from django.db.models import Q, Sum, F, DecimalField, Value, Case, When, OuterRef, Count
+from django.db.models import Q, Sum, F, DecimalField, Value, Case, When, OuterRef, Count, prefetch_related_objects
+from django.core.paginator import Paginator
 from django.utils import timezone
 from decimal import Decimal, InvalidOperation, DecimalException
 from datetime import datetime
@@ -97,14 +98,40 @@ class CompanyAccountDetailView(LoginRequiredMixin, PermissionRequiredMixin, Base
         records = self.object.financial_records.exclude(
             Q(record_type=FinancialRecord.RECORD_TYPE_INVOICE) | 
             Q(category__name__in=['Deductions', 'TDS', 'Shortage', 'Credit Note', 'Debit Note'])
-        ).select_related('category', 'party', 'driver__user', 'associated_trip', 'associated_bill', 'associated_tyre', 'associated_document_renewal__document__vehicle')
+        ).select_related(
+            'category',
+            'party',
+            'driver__user',
+            'associated_trip',
+            'associated_bill',
+            'associated_tyre',
+            'associated_document_renewal__document__vehicle',
+        )
         
         if start_date:
             records = records.filter(date__gte=start_date)
         if end_date:
             records = records.filter(date__lte=end_date)
             
-        context['financial_records'] = records.order_by('-date', '-created_at')
+        records = records.order_by('-date', '-created_at', '-id')
+        paginator = Paginator(records, 50)
+        page_num = self.request.GET.get('page', 1)
+        page_obj = paginator.get_page(page_num)
+
+        # Prefetch linked allocations & trip bills strictly for the current page slice
+        prefetch_related_objects(
+            page_obj.object_list,
+            'bill_allocations__bill',
+            'allocations__trip__bills__party',
+            'allocations__trip__bills__category',
+            'associated_trip__bills__party',
+            'associated_trip__bills__category',
+        )
+
+        context['financial_records'] = page_obj
+        context['page_obj'] = page_obj
+        context['start_date'] = start_date or ''
+        context['end_date'] = end_date or ''
         return context
 
 

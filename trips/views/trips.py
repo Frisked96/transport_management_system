@@ -185,10 +185,12 @@ class TripDetailView(LoginRequiredMixin, BaseTripPermissionMixin, DetailView):
             'bills__adjustment_bills__category',
             'financial_records',
             'financial_records__category',
+            'financial_records__party',
             'financial_records__voucher',
             'payment_allocations',
             'payment_allocations__financial_record',
             'payment_allocations__financial_record__category',
+            'payment_allocations__financial_record__party',
             'payment_allocations__financial_record__voucher'
         )
 
@@ -196,7 +198,7 @@ class TripDetailView(LoginRequiredMixin, BaseTripPermissionMixin, DetailView):
         context = super().get_context_data(**kwargs)
         trip = self.object
         next_trip = trip.get_next_trip()
-        toll_entries = list(trip.get_toll_entries())
+        toll_entries = list(trip.get_toll_entries(next_trip=next_trip))
         total_tolls = sum((t.amount for t in toll_entries), Decimal('0.00'))
         vendor_hire = trip.vendor_hire_amount or Decimal('0.00')
         total_expenses = total_tolls + vendor_hire
@@ -210,15 +212,16 @@ class TripDetailView(LoginRequiredMixin, BaseTripPermissionMixin, DetailView):
         context['total_expenses'] = total_expenses
         context['net_profit'] = net_profit
         context['net_trip_profit'] = net_profit
-        context['voucher'] = trip.voucher
-        context['reference_number'] = trip.reference_number
+        voucher = trip.voucher
+        context['voucher'] = voucher
+        context['reference_number'] = voucher.voucher_number if voucher else None
 
-        # Deduplicate direct trip payments against TripAllocation rows so a record
-        # carrying both links is never displayed twice in Trip Detail.
-        all_allocs = list(trip.payment_allocations.select_related('financial_record', 'financial_record__category', 'financial_record__voucher').all())
+        # Reuse prefetched payment allocations & direct records instead of re-querying
+        all_allocs = list(trip.payment_allocations.all())
         alloc_fr_ids = {ta.financial_record_id for ta in all_allocs}
+        direct_records = list(trip.financial_records.all())
         context['direct_trip_records'] = [
-            rec for rec in trip.financial_records.all()
+            rec for rec in direct_records
             if rec.record_type != 'Invoice' and rec.pk not in alloc_fr_ids and (not trip.party_id or rec.party_id == trip.party_id)
         ]
         context['customer_payment_allocations'] = [
@@ -231,7 +234,7 @@ class TripDetailView(LoginRequiredMixin, BaseTripPermissionMixin, DetailView):
             if vendor_id and ta.financial_record.party_id == vendor_id
         ]
         context['vendor_direct_records'] = [
-            rec for rec in trip.financial_records.all()
+            rec for rec in direct_records
             if vendor_id and rec.record_type != 'Invoice' and rec.pk not in alloc_fr_ids and rec.party_id == vendor_id
         ]
         return context

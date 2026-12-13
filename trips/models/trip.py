@@ -12,6 +12,9 @@ from .route import Route
 from .managers import TripQuerySet, TripManager
 
 
+_UNSET = object()
+
+
 class Trip(models.Model):
     """
     Trip model to manage transport operations.
@@ -822,7 +825,7 @@ class Trip(models.Model):
             models.Q(date__gt=self.date) | models.Q(date=self.date, id__gt=self.id)
         ).order_by('date', 'id').first()
 
-    def get_toll_entries(self):
+    def get_toll_entries(self, next_trip=_UNSET):
         """
         Returns TollEntry records incurred during this trip's operational window.
         A trip begins on trip.date and runs until the next trip for this vehicle starts.
@@ -833,7 +836,8 @@ class Trip(models.Model):
         if not self.vehicle_id:
             return self.toll_entries.all().select_related('toll_account')
 
-        next_trip = self.get_next_trip()
+        if next_trip is _UNSET:
+            next_trip = self.get_next_trip()
         if next_trip:
             if next_trip.date > self.date:
                 window_q = models.Q(vehicle_id=self.vehicle_id, date__gte=self.date, date__lt=next_trip.date)

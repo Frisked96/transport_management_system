@@ -99,13 +99,14 @@
                                 {% endif %}
                             </td>
                             <td class="px-6 py-4 text-sm text-slate-600">
-                                {% if record.linked_bill %}
-                                    <a href="{% url 'bill-detail' record.linked_bill.pk %}" class="text-xs font-bold text-blue-600 hover:underline uppercase">
-                                        <i class="fa-solid fa-file-invoice mr-1 text-[10px]"></i>{{ record.linked_bill.bill_number|default:"Draft" }}
+                                {% with lb=record.linked_bill lt=record.linked_trip %}
+                                {% if lb %}
+                                    <a href="{% url 'bill-detail' lb.pk %}" class="text-xs font-bold text-blue-600 hover:underline uppercase">
+                                        <i class="fa-solid fa-file-invoice mr-1 text-[10px]"></i>{{ lb.bill_number|default:"Draft" }}
                                     </a>
-                                {% elif record.linked_trip %}
-                                    <a href="{% url 'trip-detail' record.linked_trip.pk %}" class="text-xs font-bold text-emerald-600 hover:underline uppercase">
-                                        <i class="fa-solid fa-truck mr-1 text-[10px]"></i>{{ record.linked_trip.trip_number }}
+                                {% elif lt %}
+                                    <a href="{% url 'trip-detail' lt.pk %}" class="text-xs font-bold text-emerald-600 hover:underline uppercase">
+                                        <i class="fa-solid fa-truck mr-1 text-[10px]"></i>{{ lt.trip_number }}
                                     </a>
                                 {% elif record.associated_tyre %}
                                     <a href="{% url 'tyre-detail' record.associated_tyre.pk %}" class="text-xs font-bold text-indigo-600 hover:underline uppercase">
@@ -118,6 +119,7 @@
                                 {% else %}
                                     <span class="text-slate-400">-</span>
                                 {% endif %}
+                                {% endwith %}
                             </td>
                             <td class="px-6 py-4 text-sm text-right font-bold text-blue-600">
                                 {% if record.is_income %}₹{{ record.amount|indian_comma }}{% else %}-{% endif %}
@@ -140,6 +142,22 @@
                     </tbody>
                 </table>
             </div>
+            {% if financial_records.has_other_pages %}
+            <div class="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+                <p class="text-xs font-semibold text-slate-500">
+                    Showing {{ financial_records.start_index }} to {{ financial_records.end_index }} of {{ financial_records.paginator.count }} transactions
+                </p>
+                <div class="flex items-center gap-1.5">
+                    {% if financial_records.has_previous %}
+                    <a href="?page={{ financial_records.previous_page_number }}{% if start_date %}&start_date={{ start_date }}{% endif %}{% if end_date %}&end_date={{ end_date }}{% endif %}" class="px-3 py-1.5 border border-slate-300 bg-white text-slate-700 rounded-md text-xs font-semibold hover:bg-slate-50 transition-colors">Previous</a>
+                    {% endif %}
+                    <span class="px-3 py-1.5 bg-emerald-600 text-white rounded-md text-xs font-bold">{{ financial_records.number }} / {{ financial_records.paginator.num_pages }}</span>
+                    {% if financial_records.has_next %}
+                    <a href="?page={{ financial_records.next_page_number }}{% if start_date %}&start_date={{ start_date }}{% endif %}{% if end_date %}&end_date={{ end_date }}{% endif %}" class="px-3 py-1.5 border border-slate-300 bg-white text-slate-700 rounded-md text-xs font-semibold hover:bg-slate-50 transition-colors">Next</a>
+                    {% endif %}
+                </div>
+            </div>
+            {% endif %}
         </div>
     </div>
 

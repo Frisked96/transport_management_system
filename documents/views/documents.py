@@ -8,7 +8,7 @@ from django.contrib.auth.decorators import login_required, permission_required
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 from django.contrib import messages
-from django.db.models import Q, Count
+from django.db.models import Q, Count, Prefetch
 from django.utils import timezone
 
 from documents.models import Document
@@ -178,8 +178,12 @@ class DocumentListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
                 return queryset.select_related('vehicle', 'added_by').prefetch_related('files', 'renewals').order_by('expiry_date', 'document_name')
 
         # Normal mode (not alert filter): list vehicles or drivers
+        doc_prefetch = Prefetch(
+            'documents',
+            queryset=Document.objects.select_related('added_by').prefetch_related('renewals', 'files').order_by('expiry_date', '-created_at')
+        )
         if self.doc_type == 'drivers':
-            queryset = Driver.objects.select_related('user').prefetch_related('documents').annotate(
+            queryset = Driver.objects.select_related('user').prefetch_related(doc_prefetch).annotate(
                 total_docs=Count('documents'),
                 expiring_count=Count(
                     'documents', 
@@ -199,7 +203,7 @@ class DocumentListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
                     Q(license_number__icontains=search_term)
                 )
         else:
-            queryset = Vehicle.objects.prefetch_related('documents').annotate(
+            queryset = Vehicle.objects.prefetch_related(doc_prefetch).annotate(
                 total_docs=Count('documents'),
                 expiring_count=Count(
                     'documents', 
@@ -295,9 +299,14 @@ class DocumentListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
                 alerts=Count('id', filter=Q(expiry_date__lte=warning_date)),
             )
 
-            context['owned_vehicles_count'] = Vehicle.objects.filter(ownership=Vehicle.OWNERSHIP_OWNED).count()
-            context['attached_vehicles_count'] = Vehicle.objects.filter(ownership=Vehicle.OWNERSHIP_ATTACHED).count()
-            context['total_vehicles_count'] = Vehicle.objects.count()
+            veh_counts = Vehicle.objects.aggregate(
+                owned=Count('id', filter=Q(ownership=Vehicle.OWNERSHIP_OWNED)),
+                attached=Count('id', filter=Q(ownership=Vehicle.OWNERSHIP_ATTACHED)),
+                total=Count('id'),
+            )
+            context['owned_vehicles_count'] = veh_counts['owned'] or 0
+            context['attached_vehicles_count'] = veh_counts['attached'] or 0
+            context['total_vehicles_count'] = veh_counts['total'] or 0
 
             if is_alert_mode:
                 context['alerts'] = context['page_obj']

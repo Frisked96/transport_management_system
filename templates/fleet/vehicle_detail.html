@@ -132,8 +132,8 @@
                             <tr class="border-b border-slate-50">
                                 <td class="py-2 text-slate-500 font-medium whitespace-nowrap pr-4">Next Due</td>
                                 <td class="py-2 text-slate-900 font-bold">
-                                    {% if vehicle.next_due_maintenance %}
-                                        {{ vehicle.next_due_maintenance|date:"d M Y" }}
+                                    {% if next_due_maintenance %}
+                                        {{ next_due_maintenance|date:"d M Y" }}
                                     {% else %}
                                         <span class="text-slate-400 font-medium italic">Not set</span>
                                     {% endif %}
@@ -204,10 +204,10 @@
                     <span class="text-xs font-bold text-amber-800">{{ pending_maintenance_count }}</span>
                 </div>
                 {% endif %}
-                {% if vehicle.next_due_maintenance %}
+                {% if next_due_maintenance %}
                 <div class="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-left shadow-2xs">
                     <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest block leading-tight">Next Due</span>
-                    <span class="text-xs font-bold text-slate-800">{{ vehicle.next_due_maintenance|date:"d M Y" }}</span>
+                    <span class="text-xs font-bold text-slate-800">{{ next_due_maintenance|date:"d M Y" }}</span>
                 </div>
                 {% endif %}
 
@@ -322,7 +322,7 @@
         <!-- Collapsible Body (Hidden by default) -->
         <div id="docs-body" class="hidden border-t border-slate-200 p-3 sm:p-4 space-y-2.5">
             <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {% for doc in vehicle.base_documents %}
+                {% for doc in base_documents %}
                 <div class="p-3 rounded-lg border border-slate-200/80 bg-slate-50/50 hover:bg-white hover:border-slate-300 transition-all flex flex-col justify-between gap-2.5 group">
                     <div class="min-w-0">
                         <div class="flex items-center justify-between gap-2">
@@ -365,8 +365,9 @@
 
                     <!-- Action Buttons -->
                     <div class="flex items-center justify-end space-x-1.5 pt-2 border-t border-slate-100">
-                        {% if doc.latest_renewal and doc.latest_renewal.receipt_file %}
-                        <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }} - {{ vehicle.registration_plate|escapejs }}', '{% url 'renewal-file-view' doc.latest_renewal.pk %}', '{% url 'renewal-file-view' doc.latest_renewal.pk %}?download=1', '{{ doc.latest_renewal.file_extension|escapejs }}')" class="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded" title="Preview / Download Scanned Copy">
+                        {% with latest=doc.latest_renewal %}
+                        {% if latest and latest.receipt_file %}
+                        <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }} - {{ vehicle.registration_plate|escapejs }}', '{% url 'renewal-file-view' latest.pk %}', '{% url 'renewal-file-view' latest.pk %}?download=1', '{{ latest.file_extension|escapejs }}')" class="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded" title="Preview / Download Scanned Copy">
                             <i class="fa-regular fa-file-lines text-xs"></i>
                         </button>
                         {% else %}
@@ -376,6 +377,7 @@
                         </button>
                         {% endfor %}
                         {% endif %}
+                        {% endwith %}
                         <a href="{% url 'document-renew' doc.pk %}" class="px-2 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 rounded text-[11px] font-bold transition-colors" title="Renew Document">
                             <i class="fa-solid fa-arrows-rotate mr-1"></i>Renew
                         </a>
@@ -391,11 +393,11 @@
             </div>
 
             <!-- Custom Documents (if any) -->
-            {% if vehicle.custom_documents.exists %}
+            {% if custom_documents %}
             <div class="pt-3 border-t border-slate-100">
                 <span class="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-2">Additional Documents</span>
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
-                    {% for doc in vehicle.custom_documents %}
+                    {% for doc in custom_documents %}
                     <div class="p-2.5 rounded-lg border border-slate-100 bg-white flex items-center justify-between gap-2">
                         <div class="min-w-0 flex-1">
                             <p class="text-xs font-bold text-slate-800 truncate uppercase">{{ doc.document_name }}</p>
@@ -405,13 +407,15 @@
                             </p>
                         </div>
                         <div class="flex items-center space-x-1">
-                            {% if doc.latest_renewal and doc.latest_renewal.receipt_file %}
-                            <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }} - {{ vehicle.registration_plate|escapejs }}', '{% url 'renewal-file-view' doc.latest_renewal.pk %}', '{% url 'renewal-file-view' doc.latest_renewal.pk %}?download=1', '{{ doc.latest_renewal.file_extension|escapejs }}')" class="p-1 text-slate-400 hover:text-emerald-600" title="Preview / Download Scanned Copy"><i class="fa-regular fa-eye text-xs"></i></button>
+                            {% with latest=doc.latest_renewal %}
+                            {% if latest and latest.receipt_file %}
+                            <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }} - {{ vehicle.registration_plate|escapejs }}', '{% url 'renewal-file-view' latest.pk %}', '{% url 'renewal-file-view' latest.pk %}?download=1', '{{ latest.file_extension|escapejs }}')" class="p-1 text-slate-400 hover:text-emerald-600" title="Preview / Download Scanned Copy"><i class="fa-regular fa-eye text-xs"></i></button>
                             {% else %}
                             {% for doc_file in doc.files.all %}
                             <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }} - {{ vehicle.registration_plate|escapejs }}', '{% url 'document-view' doc_file.pk %}', '{% url 'document-view' doc_file.pk %}?download=1', '{{ doc_file.file_extension|escapejs }}')" class="p-1 text-slate-400 hover:text-emerald-600" title="Preview / Download File"><i class="fa-regular fa-eye text-xs"></i></button>
                             {% endfor %}
                             {% endif %}
+                            {% endwith %}
                             <a href="{% url 'document-renew' doc.pk %}" class="px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded text-[10px] font-bold"><i class="fa-solid fa-arrows-rotate mr-1"></i>Renew</a>
                             <a href="{% url 'document-history' doc.pk %}" class="p-1 text-slate-400 hover:text-blue-600"><i class="fa-solid fa-clock-rotate-left text-xs"></i></a>
                             <a href="{% url 'document-update' doc.pk %}" class="p-1 text-slate-400 hover:text-amber-600"><i class="fa-regular fa-pen-to-square text-xs"></i></a>

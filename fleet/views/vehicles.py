@@ -8,7 +8,7 @@ from django.contrib.auth.decorators import login_required, permission_required
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse_lazy
 from django.contrib import messages
-from django.db.models import Q, Count, Sum
+from django.db.models import Q, Count, Sum, Min
 from django.core.paginator import Paginator
 
 from ledger.models import Party, CompanyAccount
@@ -74,9 +74,14 @@ class VehicleListView(LoginRequiredMixin, PermissionRequiredMixin, BaseFleetPerm
         context['current_status'] = self.request.GET.get('status', '')
         context['search_term'] = self.request.GET.get('search', '')
         context['current_ownership'] = self.ownership
-        context['owned_count'] = Vehicle.objects.filter(ownership=Vehicle.OWNERSHIP_OWNED).count()
-        context['attached_count'] = Vehicle.objects.filter(ownership=Vehicle.OWNERSHIP_ATTACHED).count()
-        context['total_count'] = Vehicle.objects.count()
+        veh_counts = Vehicle.objects.aggregate(
+            owned=Count('id', filter=Q(ownership=Vehicle.OWNERSHIP_OWNED)),
+            attached=Count('id', filter=Q(ownership=Vehicle.OWNERSHIP_ATTACHED)),
+            total=Count('id'),
+        )
+        context['owned_count'] = veh_counts['owned'] or 0
+        context['attached_count'] = veh_counts['attached'] or 0
+        context['total_count'] = veh_counts['total'] or 0
         context['vendors'] = Party.objects.filter(party_type__in=[Party.TYPE_CREDITOR, Party.TYPE_BOTH]).order_by('name')
         context['company_accounts'] = CompanyAccount.objects.all().order_by('name')
         return context
@@ -120,10 +125,16 @@ class VehicleDetailView(LoginRequiredMixin, PermissionRequiredMixin, BaseFleetPe
         context['recent_trips'] = trips_page_obj  # Backward compatibility
         context['total_trips_count'] = total_trips_count
         
-        # Calculate maintenance cost
-        total_maint_cost = self.object.total_maintenance_cost or Decimal('0.00')
-        context['total_maintenance_cost'] = total_maint_cost
-        context['maintenance_records_count'] = self.object.maintenance_records.filter(is_completed=True).count()
+        # Calculate maintenance cost, counts & next due date in a single SQL query
+        maint_stats = self.object.maintenance_records.aggregate(
+            total_cost=Sum('cost', filter=Q(is_completed=True)),
+            completed_count=Count('id', filter=Q(is_completed=True)),
+            pending_count=Count('id', filter=Q(is_completed=False)),
+            next_due=Min('expiry_date', filter=Q(is_completed=False)),
+        )
+        context['total_maintenance_cost'] = maint_stats['total_cost'] or Decimal('0.00')
+        context['maintenance_records_count'] = maint_stats['completed_count'] or 0
+        context['next_due_maintenance'] = maint_stats['next_due']
         
         # 18-Wheel + 1 Stepney Tyre Layout
         context['tyre_layout'] = self.object.tyre_layout
@@ -136,16 +147,31 @@ class VehicleDetailView(LoginRequiredMixin, PermissionRequiredMixin, BaseFleetPe
         context['total_toll_cost'] = total_toll_cost
         context['toll_entries_count'] = toll_stats['count'] or 0
 
-        # Document / Compliance Expenses Till Date
-        total_doc_cost = Decimal(str(self.object.total_compliance_expenses or '0.00'))
+        # Document / Compliance Expenses Till Date (fetch & prefetch once for base + custom docs)
+        from documents.models import Document
+        all_docs = list(self.object.documents.prefetch_related('renewals', 'files').order_by('id'))
+        if sum(1 for d in all_docs if d.is_base_document) < len(Document.BASE_VEHICLE_DOCUMENTS):
+            Document.ensure_base_documents(self.object)
+            all_docs = list(self.object.documents.prefetch_related('renewals', 'files').order_by('id'))
+
+        base_docs = [d for d in all_docs if d.is_base_document]
+        custom_docs = sorted(
+            [d for d in all_docs if not d.is_base_document],
+            key=lambda d: (d.document_name or '').lower(),
+        )
+        total_doc_cost = sum(
+            ((r.cost or Decimal('0.00')) for d in all_docs for r in d.renewals.all()),
+            Decimal('0.00'),
+        )
+        context['base_documents'] = base_docs
+        context['custom_documents'] = custom_docs
         context['total_doc_cost'] = total_doc_cost
-        context['doc_count'] = self.object.documents.count()
-        base_docs = self.object.base_documents
+        context['doc_count'] = len(all_docs)
         context['expired_doc_count'] = sum(1 for d in base_docs if getattr(d, 'status', None) == 'Expired')
 
         # Total Tracked Vehicle Expenses Till Date (Documents + Tolls)
         context['total_vehicle_expenses'] = Decimal(str(total_toll_cost)) + total_doc_cost
-        context['pending_maintenance_count'] = self.object.maintenance_records.filter(is_completed=False).count()
+        context['pending_maintenance_count'] = maint_stats['pending_count'] or 0
 
         return context
 

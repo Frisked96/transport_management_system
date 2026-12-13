@@ -264,8 +264,9 @@
 
                     <!-- Action Buttons -->
                     <div class="flex items-center space-x-1.5">
-                        {% if doc.latest_renewal and doc.latest_renewal.receipt_file %}
-                        <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }}', '{% url 'renewal-file-view' doc.latest_renewal.pk %}', '{% url 'renewal-file-view' doc.latest_renewal.pk %}?download=1', '{{ doc.latest_renewal.file_extension|escapejs }}')" class="p-2 text-slate-400 hover:text-emerald-600" title="Preview / Download Scanned Copy">
+                        {% with latest=doc.latest_renewal %}
+                        {% if latest and latest.receipt_file %}
+                        <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }}', '{% url 'renewal-file-view' latest.pk %}', '{% url 'renewal-file-view' latest.pk %}?download=1', '{{ latest.file_extension|escapejs }}')" class="p-2 text-slate-400 hover:text-emerald-600" title="Preview / Download Scanned Copy">
                             <i class="fa-solid fa-file-lines text-sm"></i>
                         </button>
                         {% else %}
@@ -275,6 +276,7 @@
                         </button>
                         {% endfor %}
                         {% endif %}
+                        {% endwith %}
 
                         {% if perms.documents.change_document %}
                         <a href="{% url 'document-renew' doc.pk %}" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold shadow-sm inline-flex items-center" title="Renew">
@@ -421,8 +423,9 @@
                         <!-- Actions -->
                         <td class="px-4 py-3 text-right text-sm whitespace-nowrap align-middle">
                             <div class="flex justify-end items-center space-x-1.5">
-                                {% if doc.latest_renewal and doc.latest_renewal.receipt_file %}
-                                <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }}', '{% url 'renewal-file-view' doc.latest_renewal.pk %}', '{% url 'renewal-file-view' doc.latest_renewal.pk %}?download=1', '{{ doc.latest_renewal.file_extension|escapejs }}')" class="p-1.5 text-slate-400 hover:text-emerald-600 rounded hover:bg-slate-100" title="Preview / Download Scanned Copy">
+                                {% with latest=doc.latest_renewal %}
+                                {% if latest and latest.receipt_file %}
+                                <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }}', '{% url 'renewal-file-view' latest.pk %}', '{% url 'renewal-file-view' latest.pk %}?download=1', '{{ latest.file_extension|escapejs }}')" class="p-1.5 text-slate-400 hover:text-emerald-600 rounded hover:bg-slate-100" title="Preview / Download Scanned Copy">
                                     <i class="fa-solid fa-file-lines text-base"></i>
                                 </button>
                                 {% else %}
@@ -432,6 +435,7 @@
                                 </button>
                                 {% endfor %}
                                 {% endif %}
+                                {% endwith %}
 
                                 {% if perms.documents.change_document %}
                                 <a href="{% url 'document-renew' doc.pk %}" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold shadow-sm inline-flex items-center transition-colors" title="Renew Document">
@@ -610,8 +614,9 @@
                                 </p>
                             </div>
                             <div class="flex items-center space-x-1.5">
-                                {% if doc.latest_renewal and doc.latest_renewal.receipt_file %}
-                                <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }}', '{% url 'renewal-file-view' doc.latest_renewal.pk %}', '{% url 'renewal-file-view' doc.latest_renewal.pk %}?download=1', '{{ doc.latest_renewal.file_extension|escapejs }}')" class="text-slate-400 hover:text-emerald-600 p-2" title="Preview / Download Scanned Copy">
+                                {% with latest=doc.latest_renewal %}
+                                {% if latest and latest.receipt_file %}
+                                <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }}', '{% url 'renewal-file-view' latest.pk %}', '{% url 'renewal-file-view' latest.pk %}?download=1', '{{ latest.file_extension|escapejs }}')" class="text-slate-400 hover:text-emerald-600 p-2" title="Preview / Download Scanned Copy">
                                     <i class="fa-solid fa-file-lines"></i>
                                 </button>
                                 {% else %}
@@ -621,6 +626,7 @@
                                 </button>
                                 {% endfor %}
                                 {% endif %}
+                                {% endwith %}
                                 {% if perms.documents.change_document %}
                                 <a href="{% url 'document-renew' doc.pk %}" class="px-2 py-1 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded text-[11px] font-bold" title="Renew">
                                     <i class="fa-solid fa-arrows-rotate mr-0.5"></i>Renew
@@ -701,8 +707,9 @@
                                 </td>
                                 <td class="px-4 py-3 text-right text-sm whitespace-nowrap">
                                     <div class="flex justify-end items-center space-x-1">
-                                        {% if doc.latest_renewal and doc.latest_renewal.receipt_file %}
-                                        <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }}', '{% url 'renewal-file-view' doc.latest_renewal.pk %}', '{% url 'renewal-file-view' doc.latest_renewal.pk %}?download=1', '{{ doc.latest_renewal.file_extension|escapejs }}')" class="text-slate-400 hover:text-emerald-600 p-1" title="Preview / Download Scanned Copy">
+                                        {% with latest=doc.latest_renewal %}
+                                        {% if latest and latest.receipt_file %}
+                                        <button type="button" onclick="openDocumentPreview('{{ doc.document_name|escapejs }}', '{% url 'renewal-file-view' latest.pk %}', '{% url 'renewal-file-view' latest.pk %}?download=1', '{{ latest.file_extension|escapejs }}')" class="text-slate-400 hover:text-emerald-600 p-1" title="Preview / Download Scanned Copy">
                                             <i class="fa-solid fa-file-lines"></i>
                                         </button>
                                         {% else %}
@@ -712,6 +719,7 @@
                                         </button>
                                         {% endfor %}
                                         {% endif %}
+                                        {% endwith %}
                                         {% if perms.documents.change_document %}
                                         <a href="{% url 'document-renew' doc.pk %}" class="px-2 py-1 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded text-xs font-bold" title="Renew Document">
                                             <i class="fa-solid fa-arrows-rotate mr-1"></i>Renew

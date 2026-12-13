@@ -1413,52 +1413,45 @@ def financial_summary(request):
         for r in unsynced_recharges:
             r.sync_financial_record()
 
-    monthly_tds = FinancialRecord.objects.filter(
-        category__name='TDS',
-        date__month=current_month,
-        date__year=current_year
-    ).exclude(record_type='Invoice').aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+    # Single-pass conditional aggregation across the selected year & month
+    is_curr_month = Q(date__month=current_month)
+    is_tds = Q(category__name='TDS')
+    is_income = Q(category__type=TransactionCategory.TYPE_INCOME)
+    is_expense = Q(category__type=TransactionCategory.TYPE_EXPENSE)
 
-    monthly_income_all = FinancialRecord.objects.filter(
-        category__type=TransactionCategory.TYPE_INCOME,
-        date__month=current_month,
+    fr_totals = FinancialRecord.objects.filter(
         date__year=current_year
-    ).exclude(record_type='Invoice').aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+    ).exclude(record_type='Invoice').aggregate(
+        monthly_tds=Sum('amount', filter=is_curr_month & is_tds),
+        monthly_income_all=Sum('amount', filter=is_curr_month & is_income),
+        monthly_expenses=Sum('amount', filter=is_curr_month & is_expense),
+        yearly_tds=Sum('amount', filter=is_tds),
+        yearly_income_all=Sum('amount', filter=is_income),
+        yearly_expenses=Sum('amount', filter=is_expense),
+        unallocated_monthly_expenses=Sum('amount', filter=is_curr_month & is_expense & Q(account__isnull=True)),
+        unallocated_yearly_expenses=Sum('amount', filter=is_expense & Q(account__isnull=True)),
+    )
 
+    monthly_tds = fr_totals['monthly_tds'] or Decimal('0.00')
+    monthly_income_all = fr_totals['monthly_income_all'] or Decimal('0.00')
     monthly_income = monthly_income_all - monthly_tds
+    monthly_expenses = fr_totals['monthly_expenses'] or Decimal('0.00')
 
-    monthly_expenses = FinancialRecord.objects.filter(
-        category__type=TransactionCategory.TYPE_EXPENSE,
-        date__month=current_month,
-        date__year=current_year
-    ).exclude(record_type='Invoice').aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
-
-    # Year calculations
-    yearly_tds = FinancialRecord.objects.filter(
-        category__name='TDS',
-        date__year=current_year
-    ).exclude(record_type='Invoice').aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
-
-    yearly_income_all = FinancialRecord.objects.filter(
-        category__type=TransactionCategory.TYPE_INCOME,
-        date__year=current_year
-    ).exclude(record_type='Invoice').aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
-
+    yearly_tds = fr_totals['yearly_tds'] or Decimal('0.00')
+    yearly_income_all = fr_totals['yearly_income_all'] or Decimal('0.00')
     yearly_income = yearly_income_all - yearly_tds
+    yearly_expenses = fr_totals['yearly_expenses'] or Decimal('0.00')
 
-    yearly_expenses = FinancialRecord.objects.filter(
-        category__type=TransactionCategory.TYPE_EXPENSE,
-        date__year=current_year
-    ).exclude(record_type='Invoice').aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+    unallocated_monthly_expenses = fr_totals['unallocated_monthly_expenses'] or Decimal('0.00')
+    unallocated_yearly_expenses = fr_totals['unallocated_yearly_expenses'] or Decimal('0.00')
 
-    # Calculate GST portion from all Bills using database-level cached values
-    monthly_gst = Bill.objects.filter(
-        date__month=current_month,
-        date__year=current_year
-    ).aggregate(total=Sum('gst_amount_cached'))['total'] or Decimal('0.00')
-    yearly_gst = Bill.objects.filter(
-        date__year=current_year
-    ).aggregate(total=Sum('gst_amount_cached'))['total'] or Decimal('0.00')
+    # Calculate GST portion from all Bills using database-level cached values (single query)
+    gst_totals = Bill.objects.filter(date__year=current_year).aggregate(
+        monthly_gst=Sum('gst_amount_cached', filter=is_curr_month),
+        yearly_gst=Sum('gst_amount_cached'),
+    )
+    monthly_gst = gst_totals['monthly_gst'] or Decimal('0.00')
+    yearly_gst = gst_totals['yearly_gst'] or Decimal('0.00')
 
     # Category breakdown for selected month (single SQL GROUP BY query)
     cat_totals = FinancialRecord.objects.filter(
@@ -1476,20 +1469,6 @@ def financial_summary(request):
         {'name': row['category__name'], 'type': row['category__type'], 'amount': row['total']}
         for row in cat_totals
     ]
-
-    # Transparency breakdown: Unallocated expenses (e.g. FASTag recharges pending firm assignment)
-    unallocated_monthly_expenses = FinancialRecord.objects.filter(
-        account__isnull=True,
-        category__type=TransactionCategory.TYPE_EXPENSE,
-        date__month=current_month,
-        date__year=current_year
-    ).exclude(record_type='Invoice').aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
-
-    unallocated_yearly_expenses = FinancialRecord.objects.filter(
-        account__isnull=True,
-        category__type=TransactionCategory.TYPE_EXPENSE,
-        date__year=current_year
-    ).exclude(record_type='Invoice').aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
 
     # Available months and years for filter selector
     import calendar

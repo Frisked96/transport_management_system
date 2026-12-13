@@ -14,19 +14,19 @@
         <div>
             <div class="flex flex-wrap items-center gap-3">
                 <h1 class="text-3xl font-bold text-slate-900 tracking-tight">{{ trip.trip_number }}</h1>
-                {% if trip.voucher %}
+                {% if voucher %}
                     {% if perms.ledger.can_view_financial_records %}
-                    <a href="{% url 'financial-entry-review' %}?search={{ trip.voucher.voucher_number }}" class="inline-flex items-center px-2.5 py-1 bg-slate-800 text-white font-mono font-bold rounded text-xs hover:bg-slate-700 transition-colors shadow-sm" title="View Full Submission Voucher">
-                        <i class="fa-solid fa-receipt mr-1.5 text-slate-400 text-[10px]"></i>{{ trip.voucher.voucher_number }}
+                    <a href="{% url 'financial-entry-review' %}?search={{ voucher.voucher_number }}" class="inline-flex items-center px-2.5 py-1 bg-slate-800 text-white font-mono font-bold rounded text-xs hover:bg-slate-700 transition-colors shadow-sm" title="View Full Submission Voucher">
+                        <i class="fa-solid fa-receipt mr-1.5 text-slate-400 text-[10px]"></i>{{ voucher.voucher_number }}
                     </a>
                     {% else %}
                     <span class="inline-flex items-center px-2.5 py-1 bg-slate-100 text-slate-800 font-mono font-bold rounded text-xs border border-slate-200">
-                        <i class="fa-solid fa-receipt mr-1.5 text-slate-400 text-[10px]"></i>{{ trip.voucher.voucher_number }}
+                        <i class="fa-solid fa-receipt mr-1.5 text-slate-400 text-[10px]"></i>{{ voucher.voucher_number }}
                     </span>
                     {% endif %}
-                {% elif trip.reference_number %}
+                {% elif reference_number %}
                     <span class="inline-flex items-center px-2.5 py-1 bg-slate-100 text-slate-800 font-mono font-bold rounded text-xs border border-slate-200">
-                        <i class="fa-solid fa-receipt mr-1.5 text-slate-400 text-[10px]"></i>{{ trip.reference_number }}
+                        <i class="fa-solid fa-receipt mr-1.5 text-slate-400 text-[10px]"></i>{{ reference_number }}
                     </span>
                 {% endif %}
             </div>
@@ -119,18 +119,18 @@
                             <tr class="border-b border-slate-50">
                                 <td class="py-2 text-slate-500 font-medium whitespace-nowrap pr-4">Ref. Number</td>
                                 <td class="py-2 text-slate-900 font-bold font-mono">
-                                    {% if trip.voucher %}
+                                    {% if voucher %}
                                         {% if perms.ledger.can_view_financial_records %}
-                                        <a href="{% url 'financial-entry-review' %}?search={{ trip.voucher.voucher_number }}" class="inline-flex items-center text-emerald-600 hover:text-emerald-700 hover:underline" title="View Voucher in Audit Review">
-                                            <i class="fa-solid fa-receipt mr-1 text-slate-400 text-[10px]"></i>{{ trip.voucher.voucher_number }}
+                                        <a href="{% url 'financial-entry-review' %}?search={{ voucher.voucher_number }}" class="inline-flex items-center text-emerald-600 hover:text-emerald-700 hover:underline" title="View Voucher in Audit Review">
+                                            <i class="fa-solid fa-receipt mr-1 text-slate-400 text-[10px]"></i>{{ voucher.voucher_number }}
                                         </a>
                                         {% else %}
                                         <span class="inline-flex items-center">
-                                            <i class="fa-solid fa-receipt mr-1 text-slate-400 text-[10px]"></i>{{ trip.voucher.voucher_number }}
+                                            <i class="fa-solid fa-receipt mr-1 text-slate-400 text-[10px]"></i>{{ voucher.voucher_number }}
                                         </span>
                                         {% endif %}
-                                    {% elif trip.reference_number %}
-                                        <span>{{ trip.reference_number }}</span>
+                                    {% elif reference_number %}
+                                        <span>{{ reference_number }}</span>
                                     {% else %}
                                         <span class="text-slate-400 font-sans font-normal">-</span>
                                     {% endif %}
@@ -361,7 +361,7 @@
                 {% endif %}
             </div>
             <div class="p-4">
-                {% if trip.bills.exists %}
+                {% if trip.bills.all %}
                     <div class="space-y-2">
                         {% for bill in trip.bills.all %}
                         <a href="{% url 'bill-detail' bill.pk %}" class="flex items-center justify-between p-3 rounded-lg border border-slate-100 hover:border-emerald-500 hover:bg-emerald-50 transition-all group">

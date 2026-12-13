@@ -555,6 +555,86 @@ class FinancialRecord(models.Model):
     def is_deduction(self):
         return self.category.name in ['Deductions', 'TDS', 'Shortage'] if self.category else False
 
+    @staticmethod
+    def compute_party_debit_credit(
+        party_type,
+        amount,
+        is_invoice,
+        cat_name,
+        cat_type,
+        bill_cat_name=None,
+        is_lorry_hire_bill=False,
+    ):
+        """Return (debit_amount, credit_amount) tuple from a Party's ledger perspective."""
+        is_income = (cat_type == TransactionCategory.TYPE_INCOME)
+        is_expense = (cat_type == TransactionCategory.TYPE_EXPENSE)
+        is_deduction = cat_name in ('Deductions', 'TDS', 'Shortage')
+        is_credit_note = (bill_cat_name == 'Credit Note')
+        is_debit_note = (bill_cat_name == 'Debit Note')
+        is_payment_out = (cat_name == 'Payment Out')
+        is_lorry_hire = (cat_name == 'Lorry Hire') or is_lorry_hire_bill
+
+        debit = None
+        credit = None
+
+        if party_type == Party.TYPE_DEBTOR:
+            if is_invoice:
+                if not is_credit_note:
+                    debit = amount
+            elif is_expense and not is_deduction:
+                debit = amount
+
+            if (is_income and not is_invoice) or is_deduction:
+                credit = amount
+            elif is_invoice and is_credit_note:
+                credit = amount
+        elif party_type == Party.TYPE_BOTH:
+            if is_payment_out or (is_invoice and is_debit_note):
+                debit = amount
+            elif is_invoice and not is_credit_note and not is_lorry_hire:
+                debit = amount
+            elif is_expense and not is_deduction and not is_lorry_hire:
+                debit = amount
+
+            if (is_income and not is_invoice) or is_deduction:
+                credit = amount
+            elif is_invoice and (is_credit_note or (is_lorry_hire and not is_debit_note)):
+                credit = amount
+            elif is_expense and is_lorry_hire and not is_payment_out:
+                credit = amount
+        else:  # CREDITOR
+            if (is_income and not is_invoice) or is_deduction or is_payment_out:
+                debit = amount
+            elif is_invoice and is_debit_note:
+                debit = amount
+
+            if is_invoice:
+                if not is_debit_note:
+                    credit = amount
+            elif is_expense and not (is_deduction or is_payment_out):
+                credit = amount
+
+        return debit, credit
+
+    def _party_debit_credit(self):
+        cat_name = self.category.name if self.category else None
+        cat_type = self.category.type if self.category else None
+        bill_cat_name = (
+            self.associated_bill.category.name
+            if (self.associated_bill and self.associated_bill.category)
+            else None
+        )
+        is_lorry_hire_bill = bool(self.associated_bill and self.associated_bill.customer_bill_id is not None)
+        return self.compute_party_debit_credit(
+            self.party.party_type,
+            self.amount,
+            self.is_invoice,
+            cat_name,
+            cat_type,
+            bill_cat_name=bill_cat_name,
+            is_lorry_hire_bill=is_lorry_hire_bill,
+        )
+
     @property
     def debit_amount(self):
         """
@@ -562,46 +642,7 @@ class FinancialRecord(models.Model):
         """
         # Perspective of the Party
         if self.party:
-            # Special handling for Credit/Debit Note labels in Invoices
-            is_credit_note = (
-                self.associated_bill and 
-                self.associated_bill.category and 
-                self.associated_bill.category.name == 'Credit Note'
-            )
-            is_debit_note = (
-                self.associated_bill and 
-                self.associated_bill.category and 
-                self.associated_bill.category.name == 'Debit Note'
-            )
-            is_payment_out = self.category.name == 'Payment Out' if self.category else False
-            is_deduction = self.is_deduction
-            is_lorry_hire = (self.category and self.category.name == 'Lorry Hire') or (self.associated_bill and self.associated_bill.customer_bill_id is not None)
-
-            if self.party.party_type == Party.TYPE_DEBTOR:
-                # Debtors: Invoices are usually Debits (+). Credit Notes are Credits (-).
-                if self.is_invoice:
-                    if is_credit_note: return None
-                    return self.amount
-                # Expenses/Transactions:
-                if self.is_expense and not self.is_deduction:
-                    return self.amount
-            elif self.party.party_type == Party.TYPE_BOTH:
-                # Dual-role: Evaluate based on transaction type
-                if is_payment_out or (self.is_invoice and is_debit_note):
-                    return self.amount
-                if self.is_invoice and not is_credit_note and not is_lorry_hire:
-                    return self.amount
-                if self.is_expense and not is_deduction and not is_lorry_hire:
-                    return self.amount
-            else: # CREDITOR
-                # Creditors: Payments/Income/Debit Notes are Debits (+).
-                # Liability decreases (Debit): Payment Out, Deductions, and general Income
-                if (self.is_income and not self.is_invoice) or is_deduction or is_payment_out:
-                    return self.amount
-                if self.is_invoice and (is_credit_note or is_debit_note):
-                    # Debit Note for Creditor reduces debt (Debit).
-                    if is_debit_note: return self.amount
-            return None
+            return self._party_debit_credit()[0]
 
         # Perspective of the Company Account (Asset)
         if self.is_income and not self.is_invoice:
@@ -613,47 +654,8 @@ class FinancialRecord(models.Model):
         """
         Returns amount if it is a Credit for the primary entity in context.
         """
-        # Perspective of the Party
         if self.party:
-            is_credit_note = (
-                self.associated_bill and 
-                self.associated_bill.category and 
-                self.associated_bill.category.name == 'Credit Note'
-            )
-            is_debit_note = (
-                self.associated_bill and 
-                self.associated_bill.category and 
-                self.associated_bill.category.name == 'Debit Note'
-            )
-            is_payment_out = self.category.name == 'Payment Out' if self.category else False
-            is_deduction = self.is_deduction
-            is_lorry_hire = (self.category and self.category.name == 'Lorry Hire') or (self.associated_bill and self.associated_bill.customer_bill_id is not None)
-
-            if self.party.party_type == Party.TYPE_DEBTOR:
-                # Debtors: Payments/Income/Credit Notes are Credits (-).
-                if (self.is_income and not self.is_invoice) or self.is_deduction:
-                    return self.amount
-                if self.is_invoice and is_credit_note:
-                    return self.amount
-            elif self.party.party_type == Party.TYPE_BOTH:
-                # Dual-role: Evaluate based on transaction type
-                if (self.is_income and not self.is_invoice) or self.is_deduction:
-                    return self.amount
-                if self.is_invoice and (is_credit_note or (is_lorry_hire and not is_debit_note)):
-                    return self.amount
-                if self.is_expense and is_lorry_hire and not is_payment_out:
-                    return self.amount
-            else: # CREDITOR
-                # Creditors: Invoices are usually Credits (-). Liability increases.
-                if self.is_invoice:
-                    if is_debit_note: return None
-                    return self.amount
-                # General Expenses (NOT payment out/deduction) increase liability (Credit)
-                if self.is_expense and not (is_deduction or is_payment_out):
-                    return self.amount
-                if self.is_invoice and is_credit_note:
-                    return self.amount
-            return None
+            return self._party_debit_credit()[1]
 
         # Perspective of the Company Account (Asset)
         if self.is_expense or self.is_invoice:

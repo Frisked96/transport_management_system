@@ -191,7 +191,7 @@
         <tfoot>
             <tr class="font-bold" style="background-color: #f1f5f9;">
                 <td colspan="{% if has_lr %}4{% else %}3{% endif %}" class="text-right">Total</td>
-                <td class="text-right">{{ total_weight|default:bill.total_weight|indian_comma }}</td>
+                <td class="text-right">{% if total_weight is not None %}{{ total_weight|indian_comma }}{% else %}{{ bill.total_weight|indian_comma }}{% endif %}</td>
                 <td></td>
                 {% if has_discount %}<td></td>{% endif %}
                 <td class="text-right"><span class="rupee-symbol">Rs.</span> {{ bill.subtotal|indian_comma }}</td>
@@ -368,7 +368,7 @@
         <tfoot>
             <tr class="font-bold" style="background-color: #f1f5f9;">
                 <td colspan="{% if has_lr %}5{% else %}4{% endif %}" class="text-right">Total</td>
-                <td class="text-right">{{ total_weight|default:bill.total_weight|indian_comma }}</td>
+                <td class="text-right">{% if total_weight is not None %}{{ total_weight|indian_comma }}{% else %}{{ bill.total_weight|indian_comma }}{% endif %}</td>
                 <td></td>
                 <td class="text-right">
                     Rs. 
