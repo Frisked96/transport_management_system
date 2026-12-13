@@ -9,6 +9,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 from django.contrib import messages
 from django.db.models import Q, Count, Prefetch
+from transport_mgmt.utils import get_local_date
 from django.utils import timezone
 
 from documents.models import Document
@@ -116,7 +117,7 @@ class DocumentListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
         if not self.ownership_filter:
             self.ownership_filter = 'owned'
         
-        today = timezone.now().date()
+        today = get_local_date()
         warning_date = today + timedelta(days=30)
         is_alert_mode = self.alert_filter in ['alerts', 'all_alerts', 'active', 'expired', 'expiring', 'expiring_soon']
 
@@ -237,7 +238,7 @@ class DocumentListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
         context['alert_filter'] = self.alert_filter
         context['ownership_filter'] = self.ownership_filter
         
-        today = timezone.now().date()
+        today = get_local_date()
         warning_date = today + timedelta(days=30)
         is_alert_mode = self.alert_filter in ['alerts', 'all_alerts', 'active', 'expired', 'expiring', 'expiring_soon']
         context['is_alert_mode'] = is_alert_mode

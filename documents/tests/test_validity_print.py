@@ -3,6 +3,7 @@ from django.contrib.auth.models import User, Permission
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
+from transport_mgmt.utils import get_local_date
 
 from fleet.models import Vehicle
 from documents.models import Document
@@ -48,7 +49,7 @@ class DocumentValidityPrintTests(TestCase):
             company_account=None
         )
 
-        today = timezone.now().date()
+        today = get_local_date()
         # Documents for v1
         Document.objects.create(
             vehicle=self.v1,

@@ -1,7 +1,7 @@
 """
 Trip model and managers for Trips application
 """
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from django.db import models
 from django.contrib.auth.models import User
 from django.utils import timezone
@@ -651,7 +651,9 @@ class Trip(models.Model):
         if self.revenue_type == self.REVENUE_FIXED:
             return self.rate_per_ton or 0
         if self.weight and self.rate_per_ton:
-            return self.weight * self.rate_per_ton
+            return (Decimal(str(self.weight)) * Decimal(str(self.rate_per_ton))).quantize(
+                Decimal('1'), rounding=ROUND_HALF_UP
+            )
         return 0
 
     @property
@@ -674,7 +676,7 @@ class Trip(models.Model):
 
     def _calculate_gst_amount(self):
         """Core logic for GST calculation"""
-        from decimal import Decimal
+        from decimal import Decimal, ROUND_HALF_UP
         rev = self.revenue # This will use _bypass_cache if set on self
         
         # 1. Use Bill Rate if available

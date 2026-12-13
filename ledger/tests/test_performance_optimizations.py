@@ -643,6 +643,9 @@ class LedgerPerformanceOptimizationTests(TestCase):
             (reverse('trip-detail', kwargs={'pk': t1.pk}), 28),
             (reverse('manager-dashboard'), 22),
             (reverse('financial-summary'), 18),
+            (reverse('trip-create'), 20),
+            (reverse('trip-bulk-create'), 20),
+            (reverse('financialrecord-create'), 16),
         ]
         for url, max_q in budgets:
             with CaptureQueriesContext(connection) as ctx:

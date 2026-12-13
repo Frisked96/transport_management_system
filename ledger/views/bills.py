@@ -902,7 +902,7 @@ def get_bulk_invoices_context(request):
 
     all_bill_contexts = []
     for bill in bills:
-        bill_trips = sort_bill_trips(bill.bill_trips.select_related('trip', 'trip__vehicle'))
+        bill_trips = sort_bill_trips(bill.bill_trips.all())
         invoice_items = group_trips_for_bill(bill, bill_trips=bill_trips)
 
         has_discount = False

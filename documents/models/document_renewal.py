@@ -4,7 +4,7 @@ from django.contrib.auth.models import User
 from django.utils import timezone
 from django.db.models.signals import post_delete, pre_save
 from django.dispatch import receiver
-from transport_mgmt.utils import get_local_time_str, get_local_iso_timestamp
+from transport_mgmt.utils import get_local_date, get_local_time_str, get_local_iso_timestamp
 
 
 def renewal_file_upload_path(instance, filename):
@@ -107,7 +107,7 @@ class DocumentRenewal(models.Model):
     def is_expired(self):
         if not self.valid_to:
             return False
-        return self.valid_to < timezone.now().date()
+        return self.valid_to < get_local_date()
 
     @property
     def file_extension(self):
@@ -144,7 +144,7 @@ class DocumentRenewal(models.Model):
                     'description': 'Vehicle document renewal expenses'
                 }
             )
-            date = self.payment_date or self.valid_from or (self.created_at.date() if self.created_at else timezone.now().date())
+            date = self.payment_date or self.valid_from or (self.created_at.date() if self.created_at else get_local_date())
             if vehicle:
                 target_label = vehicle.registration_plate
             elif driver:

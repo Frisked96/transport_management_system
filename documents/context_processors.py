@@ -1,6 +1,6 @@
 from datetime import timedelta
 from django.db.models import Count, F, Q
-from django.utils import timezone
+from transport_mgmt.utils import get_local_date
 
 from fleet.models import MaintenanceRecord, Vehicle
 from .models import Document
@@ -21,7 +21,7 @@ def document_alerts(request):
         is_manager = request.user.is_superuser or request.user.has_perm('trips.can_view_manager_dashboard')
         request._is_manager = is_manager
 
-    today = timezone.now().date()
+    today = get_local_date()
     warning_date = today + timedelta(days=30)
 
     alert_docs_base = Document.objects.exclude(

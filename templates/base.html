@@ -310,12 +310,20 @@
 
     // --- Global Reference Data Caching ---
     const CACHE_KEY = 'tms_reference_data';
-    
-    function syncReferenceData() {
+    const REF_SYNC_TS_KEY = 'tms_reference_data_synced_at';
+    const REF_SYNC_TTL_MS = 5 * 60 * 1000;
+
+    function syncReferenceData(force) {
         {% if user.is_authenticated %}
-        const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
-        
+        const cachedRaw = localStorage.getItem(CACHE_KEY);
+        const lastSynced = Number(sessionStorage.getItem(REF_SYNC_TS_KEY) || 0);
+        if (!force && cachedRaw && lastSynced && (Date.now() - lastSynced) < REF_SYNC_TTL_MS) {
+            return;
+        }
+        const cached = JSON.parse(cachedRaw || '{}');
+
         $.getJSON('{% url "reference-data" %}', function(data) {
+            sessionStorage.setItem(REF_SYNC_TS_KEY, String(Date.now()));
             if (data.version !== cached.version) {
                 console.log('TMS: Reference data updated to version', data.version);
                 localStorage.setItem(CACHE_KEY, JSON.stringify(data));
@@ -330,8 +338,8 @@
         {% endif %}
     }
 
-    // Sync on load
-    $(document).ready(syncReferenceData);
+    // Sync on load (throttled per session)
+    $(document).ready(function() { syncReferenceData(false); });
 
     // Global Helper: Get Cached Reference Data
     function getCachedData() {

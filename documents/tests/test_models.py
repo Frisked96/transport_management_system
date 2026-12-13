@@ -4,6 +4,7 @@ import tempfile
 from datetime import timedelta
 from django.test import TestCase, override_settings
 from django.utils import timezone
+from transport_mgmt.utils import get_local_date
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from documents.models import (
@@ -115,7 +116,7 @@ class DocumentModelTests(TestCase):
 
     def test_document_expiry_properties(self):
         """Test is_expired and days_until_expiry across different expiry conditions."""
-        today = timezone.now().date()
+        today = get_local_date()
 
         # Expired doc
         doc_expired = Document.objects.create(
@@ -156,7 +157,7 @@ class DocumentModelTests(TestCase):
 
     def test_document_ordering(self):
         """Verify default ordering is by expiry_date ascending, then -created_at."""
-        today = timezone.now().date()
+        today = get_local_date()
         doc_far = Document.objects.create(document_name='Far Future', expiry_date=today + timedelta(days=100))
         doc_soon = Document.objects.create(document_name='Soon', expiry_date=today + timedelta(days=5))
         doc_past = Document.objects.create(document_name='Past', expiry_date=today - timedelta(days=10))

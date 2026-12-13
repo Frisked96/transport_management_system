@@ -296,3 +296,16 @@ class BaseTripFormSet(BaseModelFormSet):
         if self._shared_lookup:
             kwargs['_shared_lookup'] = self._shared_lookup
         return kwargs
+
+    def add_fields(self, form, index):
+        super().add_fields(form, index)
+        if not self.is_bound:
+            if not hasattr(self, '_shared_unbound_choices'):
+                self._shared_unbound_choices = {}
+            for fname in ('company_account', 'vehicle', 'driver', 'party', 'route'):
+                field = form.fields.get(fname)
+                if field is None:
+                    continue
+                if fname not in self._shared_unbound_choices:
+                    self._shared_unbound_choices[fname] = list(field.choices)
+                field.choices = self._shared_unbound_choices[fname]

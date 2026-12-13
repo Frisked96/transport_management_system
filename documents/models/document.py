@@ -3,6 +3,7 @@ from django.db import models
 from django.utils import timezone
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
+from transport_mgmt.utils import get_local_date
 
 
 def document_upload_path(instance, filename):
@@ -145,13 +146,13 @@ class Document(models.Model):
     def is_expired(self):
         if self.never_expires or not self.expiry_date:
             return False
-        return self.expiry_date < timezone.now().date()
+        return self.expiry_date < get_local_date()
 
     @property
     def days_until_expiry(self):
         if self.never_expires or not self.expiry_date:
             return None
-        delta = self.expiry_date - timezone.now().date()
+        delta = self.expiry_date - get_local_date()
         return delta.days
 
     @property

@@ -29,7 +29,7 @@ class FinancialEntryReviewView(LoginRequiredMixin, PermissionRequiredMixin, Base
     template_name = 'ledger/financial_entry_review.html'
     context_object_name = 'vouchers'
     permission_required = 'ledger.can_view_financial_records'
-    paginate_by = 25
+    paginate_by = 15
 
     def get_queryset(self):
         # Drivers have no financial access

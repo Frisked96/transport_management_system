@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
+from transport_mgmt.utils import get_local_date
 from django.contrib.auth.models import User, Permission
 from django.core.exceptions import PermissionDenied
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -81,7 +82,7 @@ class BaseComplianceDocumentTests(TestCase):
 
     def test_edit_document_syncs_to_history(self):
         """Verify editing a base document creates or updates initial history record."""
-        today = timezone.now().date()
+        today = get_local_date()
         next_year = today + timedelta(days=365)
         tax_doc = self.vehicle.documents.get(document_name='Tax')
 
@@ -116,7 +117,7 @@ class BaseComplianceDocumentTests(TestCase):
     def test_document_renew_view_creates_history_and_updates_document(self):
         """Verify DocumentRenewView logs a renewal and updates Document validity and cost."""
         ins_doc = self.vehicle.documents.get(document_name='Insurance')
-        today = timezone.now().date()
+        today = get_local_date()
         expiry_1 = today + timedelta(days=365)
 
         # Initial validity
@@ -151,7 +152,7 @@ class BaseComplianceDocumentTests(TestCase):
 
     def test_vehicle_total_compliance_expenses(self):
         """Verify vehicle.total_compliance_expenses calculates sum of all document renewals."""
-        today = timezone.now().date()
+        today = get_local_date()
         doc1 = self.vehicle.documents.get(document_name='Fitness')
         doc2 = self.vehicle.documents.get(document_name='Tax')
 
@@ -172,7 +173,7 @@ class BaseComplianceDocumentTests(TestCase):
 
     def test_document_status_transitions(self):
         """Test document status transitions across all states."""
-        today = timezone.now().date()
+        today = get_local_date()
         doc = self.vehicle.documents.get(document_name='RC')
 
         # 1. Not Set
@@ -197,7 +198,7 @@ class BaseComplianceDocumentTests(TestCase):
 
     def test_renewal_delete_resyncs_document(self):
         """Verify deleting the latest renewal record resyncs the document to the previous renewal."""
-        today = timezone.now().date()
+        today = get_local_date()
         doc = self.vehicle.documents.get(document_name='1 yr permit')
 
         # First renewal
@@ -233,7 +234,7 @@ class BaseComplianceDocumentTests(TestCase):
 
     def test_history_preserves_old_pdfs_and_images_across_renewals(self):
         """Verify that renewing a document with new files preserves previous cycle's uploaded PDFs/images in history."""
-        today = timezone.now().date()
+        today = get_local_date()
         fitness_doc = self.vehicle.documents.get(document_name='Fitness')
 
         # 1. First renewal with an old PDF
@@ -297,7 +298,7 @@ class BaseComplianceDocumentTests(TestCase):
         self.vehicle.company_account = account
         self.vehicle.save()
 
-        today = timezone.now().date()
+        today = get_local_date()
         doc = self.vehicle.documents.get(document_name='PUCC')
 
         # Renew PUCC with cost ₹1,500
@@ -333,7 +334,7 @@ class BaseComplianceDocumentTests(TestCase):
         self.vehicle.company_account = account
         self.vehicle.save()
 
-        today = timezone.now().date()
+        today = get_local_date()
         doc = self.vehicle.documents.get(document_name='Fitness')
 
         renewal = DocumentRenewal.objects.create(
@@ -374,7 +375,7 @@ class BaseComplianceDocumentTests(TestCase):
         self.vehicle.company_account = account
         self.vehicle.save()
 
-        today = timezone.now().date()
+        today = get_local_date()
         doc = self.vehicle.documents.get(document_name='Insurance')
 
         renewal = DocumentRenewal.objects.create(
@@ -404,7 +405,7 @@ class BaseComplianceDocumentTests(TestCase):
 
     def test_proxy_views_download_parameter(self):
         """Verify proxy views return downloadable attachment FileResponse when ?download=1 is provided."""
-        today = timezone.now().date()
+        today = get_local_date()
         doc = self.vehicle.documents.get(document_name='Tax')
         test_file = SimpleUploadedFile("tax_receipt.pdf", b"%PDF-1.4 sample content", content_type="application/pdf")
         renewal = DocumentRenewal.objects.create(

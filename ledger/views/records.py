@@ -210,7 +210,7 @@ class FinancialFormContextMixin:
             } for a in accounts
         })
 
-        parties = Party.objects.all().order_by('name')
+        parties = list(Party.objects.all().order_by('name'))
         context['parties_json'] = json.dumps({
             str(p.id): {
                 'id': p.id,
@@ -218,6 +218,28 @@ class FinancialFormContextMixin:
                 'type': p.party_type
             } for p in parties
         })
+
+        form = context.get('form')
+        if form is not None:
+            from django.forms.models import ModelChoiceIteratorValue
+
+            def _apply_party_choices(field_name, party_objs):
+                field = form.fields.get(field_name)
+                if field is None:
+                    return
+                choices = [("", field.empty_label)] if field.empty_label is not None else []
+                choices.extend((ModelChoiceIteratorValue(p.pk, p), str(p)) for p in party_objs)
+                field.choices = choices
+
+            _apply_party_choices('paid_by_party', parties)
+            if 'adjustment_target_party' in form.fields:
+                curr_obj_tmp = getattr(self, 'object', None)
+                active_party_id = getattr(curr_obj_tmp, 'party_id', None) or self.request.GET.get('party')
+                if active_party_id and str(active_party_id).isdigit():
+                    excl_id = int(active_party_id)
+                    _apply_party_choices('adjustment_target_party', [p for p in parties if p.pk != excl_id])
+                elif not active_party_id:
+                    _apply_party_choices('adjustment_target_party', parties)
 
         categories = TransactionCategory.objects.all().order_by('name')
         context['categories_json'] = json.dumps([

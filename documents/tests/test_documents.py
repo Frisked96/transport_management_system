@@ -8,6 +8,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, RequestFactory, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from transport_mgmt.utils import get_local_date
 from documents.models import Document, DocumentFile, document_upload_path
 from fleet.models import Vehicle, MaintenanceRecord
 from drivers.models import Driver
@@ -25,7 +26,7 @@ class DocumentLifecycleTests(TestCase):
 
     def test_document_expiry_and_never_expires_logic(self):
         """Test is_expired and days_until_expiry logic across past, future, and never-expires docs"""
-        today = timezone.now().date()
+        today = get_local_date()
 
         # 1. Expired document
         doc_expired = Document.objects.create(
@@ -93,7 +94,7 @@ class DocumentAlertsTests(TestCase):
         Test that document_alerts calculates expiring docs (<=30 days), 
         expired docs, and overdue maintenance records efficiently.
         """
-        today = timezone.now().date()
+        today = get_local_date()
 
         # 1. Expiring document (in 15 days)
         doc_expiring = Document.objects.create(
@@ -155,7 +156,7 @@ class DocumentAlertsTests(TestCase):
 
     def test_retired_vehicle_documents_and_maintenance_excluded_from_alerts(self):
         """Verify that retired vehicles do not generate document or maintenance alerts."""
-        today = timezone.now().date()
+        today = get_local_date()
         veh_retired = Vehicle.objects.create(
             registration_plate='MH 12 RETIRED',
             status=Vehicle.STATUS_RETIRED,
@@ -189,7 +190,7 @@ class DocumentAlertsTests(TestCase):
 
     def test_regular_user_sees_notifications_in_template(self):
         """Verify that regular non-manager users see the notification bell and alerts in the UI with vehicle numbers."""
-        today = timezone.now().date()
+        today = get_local_date()
         Document.objects.create(
             vehicle=self.vehicle,
             document_name='Tax Token',
@@ -206,7 +207,7 @@ class DocumentAlertsTests(TestCase):
 
     def test_notifications_include_vehicle_and_driver_identifiers(self):
         """Verify expired/expiring docs in alerts dropdown display vehicle plate or driver name."""
-        today = timezone.now().date()
+        today = get_local_date()
         doc_veh = Document.objects.create(
             vehicle=self.vehicle,
             document_name='Road Tax',
@@ -232,7 +233,7 @@ class DocumentAlertsTests(TestCase):
 
     def test_direct_alert_mode_lists_documents_without_vehicle_expansion(self):
         """Test that in alert mode, documents are listed directly without requiring vehicle expansion."""
-        today = timezone.now().date()
+        today = get_local_date()
         veh_a = Vehicle.objects.create(registration_plate='MH 12 ALERT 1')
         veh_b = Vehicle.objects.create(registration_plate='MH 12 ALERT 2')
 
@@ -284,6 +285,8 @@ class DocumentAlertsTests(TestCase):
         self.assertIn(doc_expired, exp_list)
         self.assertNotIn(doc_expiring, exp_list)
         self.assertContains(res_exp, 'MH 12 ALERT 1')
+        self.assertContains(res_exp, 'type=vehicles&ownership=all&alert=expired')
+        self.assertContains(res_exp, 'alert=alerts&ownership=all')
 
         # 3. Expiring filter: only doc_expiring in alerts list
         res_soon = self.client.get(url, {'type': 'vehicles', 'alert': 'expiring'})
@@ -296,7 +299,7 @@ class DocumentAlertsTests(TestCase):
 
     def test_document_list_view_alert_filters_vehicles(self):
         """Test filtering document list view by alert statuses (expired, expiring, alerts) for vehicles."""
-        today = timezone.now().date()
+        today = get_local_date()
         veh_clean = Vehicle.objects.create(registration_plate='MH 12 CLEAN')
         veh_expired = Vehicle.objects.create(registration_plate='MH 12 EXPIRED')
         veh_expiring = Vehicle.objects.create(registration_plate='MH 12 EXPIRING')
@@ -357,7 +360,7 @@ class DocumentAlertsTests(TestCase):
 
     def test_retired_vehicle_excluded_from_document_list_alerts(self):
         """Test that retired vehicles and their documents are excluded from alert filters and alert counts."""
-        today = timezone.now().date()
+        today = get_local_date()
         veh_retired = Vehicle.objects.create(
             registration_plate='MH 12 RETIRED ALERT',
             status=Vehicle.STATUS_RETIRED
@@ -385,7 +388,7 @@ class DocumentAlertsTests(TestCase):
 
     def test_document_list_view_alert_filters_drivers(self):
         """Test filtering document list view by alert statuses for drivers."""
-        today = timezone.now().date()
+        today = get_local_date()
         u1 = User.objects.create_user(username='drv_ok', password='password123')
         d_ok = Driver.objects.create(user=u1, employee_id='D-OK')
         Document.objects.create(driver=d_ok, document_name='License', expiry_date=today + timedelta(days=120))

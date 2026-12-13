@@ -8,7 +8,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMix
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse_lazy
 from django.contrib import messages
-from django.utils import timezone
+from transport_mgmt.utils import get_local_date
 
 from documents.models import Document, DocumentRenewal
 from documents.forms import DocumentRenewalForm
@@ -19,7 +19,7 @@ def calculate_next_renewal_period(prev_from, prev_to, fallback_today=None):
     Calculates the next renewal's (valid_from, valid_to, duration_meta) from the previous period.
     For inclusive periods like 1 Dec 2026 -> 30 Nov 2027, returns 1 Dec 2027 -> 30 Nov 2028.
     """
-    today = fallback_today or timezone.now().date()
+    today = fallback_today or get_local_date()
     new_valid_from = (prev_to + timedelta(days=1)) if prev_to else today
     new_valid_to = None
     duration_meta = {'mode': '', 'years': 0, 'months': 0, 'days': 0}
