@@ -297,3 +297,30 @@ class TripEntryAndGstToggleTests(TestCase):
         self.assertEqual(upd_resp2.status_code, 302)
         trip.refresh_from_db()
         self.assertEqual(trip.vendor_hire_amount, Decimal('23100.00'))
+
+    def test_vendor_hire_amount_rounds_half_up(self):
+        """Verify .50 values round up (ROUND_HALF_UP) when computing vendor_hire_amount."""
+        vendor = Party.objects.create(name='Rounding Vendor', party_type=Party.TYPE_CREDITOR)
+        attached_vehicle = Vehicle.objects.create(
+            registration_plate='MH 40 CT 0336',
+            status=Vehicle.STATUS_ACTIVE,
+            ownership=Vehicle.OWNERSHIP_ATTACHED,
+            vendor=vendor,
+        )
+        form = TripForm(data={
+            'date': '2026-12-05',
+            'lr_source': Trip.LR_SOURCE_OWN,
+            'lr_no': '1598',
+            'vehicle': attached_vehicle.id,
+            'party': self.debtor.id,
+            'route': self.route_mumbai_pune.id,
+            'gst_type_snapshot': 'GST',
+            'revenue_type': Trip.REVENUE_PER_TON,
+            'weight': '41.87',
+            'rate_per_ton': '2450',
+            'vendor_hire_rate': '2450.00',
+            'vendor_hire_amount': '0',
+        })
+        self.assertTrue(form.is_valid(), form.errors)
+        # 41.87 * 2450 = 102581.50 -> rounds up to 102582
+        self.assertEqual(form.cleaned_data['vendor_hire_amount'], Decimal('102582'))

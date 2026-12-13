@@ -1,7 +1,7 @@
 """
 Forms for Trips application
 """
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from django import forms
 from .models import Trip, Route
 from fleet.models import Vehicle
@@ -136,7 +136,7 @@ class TripForm(forms.ModelForm):
             ):
                 initial_v_rate = (
                     Decimal(str(self.instance.vendor_hire_amount)) / Decimal(str(self.instance.weight))
-                ).quantize(Decimal('0.01'))
+                ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
                 self.initial.setdefault('vendor_hire_rate', initial_v_rate)
                 self.fields['vendor_hire_rate'].initial = initial_v_rate
 
@@ -217,5 +217,5 @@ class TripForm(forms.ModelForm):
         ):
             cleaned_data['vendor_hire_amount'] = (
                 Decimal(str(weight)) * Decimal(str(vendor_hire_rate))
-            ).quantize(Decimal('0.01'))
+            ).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
         return cleaned_data

@@ -655,6 +655,13 @@ $(document).ready(function() {
     }
 
     // Revenue & Tax Calculation
+    function roundHalfUp(val) {
+        const num = Number(val) || 0;
+        const sign = num < 0 ? -1 : 1;
+        const absFixed = Number(Math.abs(num).toFixed(2));
+        return sign * Math.round(absFixed);
+    }
+
     function updateRevenue($row) {
         const $revenueType = $row.find('[name$="-revenue_type"]');
         const $weight = $row.find('[name$="-weight"]');
@@ -677,7 +684,7 @@ $(document).ready(function() {
             $weightContainer.addClass('opacity-40 grayscale pointer-events-none');
             $vendorRateContainer.addClass('opacity-40 grayscale pointer-events-none');
         } else {
-            baseRevenue = weight * rate;
+            baseRevenue = roundHalfUp(weight * rate);
             $rateLabel.text('Rate per Ton');
             $weightContainer.removeClass('opacity-40 grayscale pointer-events-none');
             $vendorRateContainer.removeClass('opacity-40 grayscale pointer-events-none');
@@ -708,7 +715,7 @@ $(document).ready(function() {
                 }
             } else if (syncMode === 'rate' || (currentVRate > 0 && Math.abs(currentVRate - prevRate) > 0.001 && currentVRate !== rate)) {
                 $row.data('vendor-sync-mode', 'rate');
-                $vendorHireInput.val(weight > 0 ? (weight * currentVRate).toFixed(2) : '0.00');
+                $vendorHireInput.val(weight > 0 ? roundHalfUp(weight * currentVRate).toFixed(2) : '0.00');
             } else if (syncMode === 'amount') {
                 if (weight > 0 && currentVHire > 0) {
                     $vendorRateInput.val((currentVHire / weight).toFixed(2));
@@ -720,7 +727,7 @@ $(document).ready(function() {
                 }
                 const effectiveVRate = parseFloat($vendorRateInput.val()) || 0;
                 if (currentVHire === 0 || Math.abs(currentVHire - prevRevenue) < 0.001 || Math.abs(currentVRate - prevRate) < 0.001) {
-                    $vendorHireInput.val(weight > 0 && effectiveVRate > 0 ? (weight * effectiveVRate).toFixed(2) : baseRevenue);
+                    $vendorHireInput.val(weight > 0 && effectiveVRate > 0 ? roundHalfUp(weight * effectiveVRate).toFixed(2) : baseRevenue);
                 }
             }
         }
@@ -781,7 +788,7 @@ $(document).ready(function() {
             const revenue = $row.data('prev-revenue') || 0;
 
             if (revType !== 'fixed' && currentVRate > 0 && currentVal === 0 && weight > 0) {
-                $vendorHireInput.val((weight * currentVRate).toFixed(2));
+                $vendorHireInput.val(roundHalfUp(weight * currentVRate).toFixed(2));
             } else if (revType !== 'fixed' && currentVal > 0 && currentVRate === 0 && weight > 0) {
                 $vendorRateInput.val((currentVal / weight).toFixed(2));
             } else {
@@ -790,7 +797,7 @@ $(document).ready(function() {
                 }
                 if (currentVal === 0) {
                     const effectiveRate = parseFloat($vendorRateInput.val()) || 0;
-                    $vendorHireInput.val(revType !== 'fixed' && weight > 0 && effectiveRate > 0 ? (weight * effectiveRate).toFixed(2) : revenue);
+                    $vendorHireInput.val(revType !== 'fixed' && weight > 0 && effectiveRate > 0 ? roundHalfUp(weight * effectiveRate).toFixed(2) : revenue);
                 }
             }
         } else {
@@ -810,7 +817,7 @@ $(document).ready(function() {
             const weight = parseFloat($row.find('[name$="-weight"]').val()) || 0;
             const vRate = parseFloat($(this).val()) || 0;
             if ($row.find('[name$="-revenue_type"]').val() !== 'fixed') {
-                $row.find('[name$="-vendor_hire_amount"]').val(weight > 0 ? (weight * vRate).toFixed(2) : '0.00');
+                $row.find('[name$="-vendor_hire_amount"]').val(weight > 0 ? roundHalfUp(weight * vRate).toFixed(2) : '0.00');
             }
         });
         $row.on('input', '[name$="-vendor_hire_amount"]', function() {

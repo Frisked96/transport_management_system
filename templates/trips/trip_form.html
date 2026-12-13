@@ -284,6 +284,13 @@ $(document).ready(function() {
     const $gstInput = $('#id_gst_type_snapshot');
     let vendorSyncMode = (parseFloat($vendorHire.val()) || 0) > 0 ? 'amount' : 'auto';
 
+    function roundHalfUp(val) {
+        const num = Number(val) || 0;
+        const sign = num < 0 ? -1 : 1;
+        const absFixed = Number(Math.abs(num).toFixed(2));
+        return sign * Math.round(absFixed);
+    }
+
     function updateRevenue() {
         const type = $revenueType.val();
         const weight = parseFloat($weight.val()) || 0;
@@ -296,13 +303,13 @@ $(document).ready(function() {
             $weightContainer.addClass('opacity-40 grayscale pointer-events-none');
             $vendorRateContainer.addClass('opacity-40 grayscale pointer-events-none');
         } else {
-            baseRevenue = weight * rate;
+            baseRevenue = roundHalfUp(weight * rate);
             $rateLabel.text('Rate per Ton');
             $weightContainer.removeClass('opacity-40 grayscale pointer-events-none');
             $vendorRateContainer.removeClass('opacity-40 grayscale pointer-events-none');
             if ($vendorHireContainer.is(':visible') && vendorSyncMode === 'rate') {
                 const vRate = parseFloat($vendorRate.val()) || 0;
-                $vendorHire.val(weight > 0 ? (weight * vRate).toFixed(2) : '0.00');
+                $vendorHire.val(weight > 0 ? roundHalfUp(weight * vRate).toFixed(2) : '0.00');
             }
         }
 
@@ -324,7 +331,7 @@ $(document).ready(function() {
         const weight = parseFloat($weight.val()) || 0;
         const vRate = parseFloat($(this).val()) || 0;
         if ($revenueType.val() !== 'fixed') {
-            $vendorHire.val(weight > 0 ? (weight * vRate).toFixed(2) : '0.00');
+            $vendorHire.val(weight > 0 ? roundHalfUp(weight * vRate).toFixed(2) : '0.00');
         }
     });
 
