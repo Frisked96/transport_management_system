@@ -121,7 +121,7 @@
 
         <div id="formset-container" class="space-y-3 md:space-y-4">
             {% for single_form in form %}
-                <div class="form-row bg-white border border-slate-200 rounded-lg md:rounded-xl shadow-sm relative">
+                <div class="form-row scroll-mt-20 bg-white border border-slate-200 rounded-lg md:rounded-xl shadow-sm relative">
                     {% if single_form.non_field_errors %}
                         <div class="bg-rose-50 border-b border-rose-200 text-rose-700 p-2 text-xs font-medium rounded-t-lg md:rounded-t-xl">
                             {{ single_form.non_field_errors }}
@@ -281,7 +281,7 @@
 
         <!-- Empty form template for cloning -->
         <div id="empty-form-template" class="hidden">
-            <div class="form-row bg-white border border-slate-200 rounded-xl shadow-sm relative">
+            <div class="form-row scroll-mt-20 bg-white border border-slate-200 rounded-xl shadow-sm relative">
                 <div class="p-4">
                     <div class="flex justify-between items-center mb-3">
                         <h3 class="text-sm font-bold text-slate-700">Trip <span class="trip-counter">__counter__</span></h3>
@@ -962,15 +962,29 @@ $(document).ready(function() {
         return $(fields);
     }
 
-    function focusField($target) {
+    function focusField($target, options) {
         if (!$target || !$target.length) return;
-        $target.focus();
+        const skipScroll = options && options.skipScroll;
+        try {
+            $target[0].focus({ preventScroll: true });
+        } catch (err) {
+            $target.focus();
+        }
         if ($target.is('input:not([type="date"]), textarea')) {
             try { $target.select(); } catch (err) {}
         }
-        if ($target[0] && $target[0].scrollIntoView) {
+        if (!skipScroll && $target[0] && $target[0].scrollIntoView) {
             $target[0].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         }
+    }
+
+    function scrollToAndFocusRow($row) {
+        if (!$row || !$row.length) return;
+        if ($row[0] && $row[0].scrollIntoView) {
+            $row[0].scrollIntoView({ block: 'start', behavior: 'smooth' });
+        }
+        const $first = getRowFocusableFields($row).first();
+        focusField($first, { skipScroll: true });
     }
 
     function moveFocus($current, delta) {
@@ -1112,13 +1126,12 @@ $(document).ready(function() {
             return;
         }
 
-        // Alt+N -> Add a new trip row and focus its first field
+        // Alt+N -> Add a new trip row and scroll it into view
         if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'n' || e.key === 'N')) {
             e.preventDefault();
             const $newRow = addFormRow();
             setTimeout(function() {
-                const $first = getRowFocusableFields($newRow).first();
-                focusField($first);
+                scrollToAndFocusRow($newRow);
             }, 30);
             return;
         }
@@ -1139,7 +1152,7 @@ $(document).ready(function() {
     $('#add-trip-btn, #top-add-trip-btn').on('click', function() {
         const $newRow = addFormRow();
         setTimeout(function() {
-            focusField(getRowFocusableFields($newRow).first());
+            scrollToAndFocusRow($newRow);
         }, 30);
     });
     
