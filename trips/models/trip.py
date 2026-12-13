@@ -496,7 +496,15 @@ class Trip(models.Model):
             Trip.recalculate_vehicle_trip_numbers(old_instance.vehicle)
 
         # Sync to Ledger
-        self.sync_ledger_invoice()
+        if is_new:
+            self._is_billed_cache = False
+            self._creditor_bill_cache = None
+            self._is_new_trip_accrual = True
+        try:
+            self.sync_ledger_invoice()
+        finally:
+            if hasattr(self, '_is_new_trip_accrual'):
+                del self._is_new_trip_accrual
 
         # Sync changes from unbilled Trip to its active LR Slip
         if not is_new and not getattr(self, '_syncing_from_lr', False) and not self.is_billed:

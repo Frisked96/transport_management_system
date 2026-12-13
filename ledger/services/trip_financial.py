@@ -4,7 +4,7 @@ Financial calculations and ledger synchronization for Trips.
 from decimal import Decimal
 import uuid
 from django.db import transaction
-from django.db.models import Sum, Q
+from django.db.models import Exists, F, OuterRef, Q, Sum
 from django.utils import timezone
 from transport_mgmt.utils import get_local_date, get_local_iso_timestamp
 
@@ -22,6 +22,11 @@ class TripFinancialService:
         """
         from ledger.models import FinancialRecord, FinancialVoucher, TransactionCategory
         from ledger.services import VoucherService
+        from ledger.signals.context import (
+            get_cached_transaction_category,
+            is_ledger_refresh_deferred,
+            queue_party_refresh,
+        )
 
         if trip.is_billed:
             bill = trip.associated_bill
@@ -39,6 +44,11 @@ class TripFinancialService:
                 FinancialRecord.all_objects.filter(pk__in=newly_handed_off_ids).update(
                     superseded_by_bill=bill
                 )
+                if trip.party_id:
+                    if is_ledger_refresh_deferred():
+                        queue_party_refresh(trip.party_id)
+                    else:
+                        trip.party.refresh_balance()
 
             bill_voucher = None
             if bill:
@@ -65,9 +75,9 @@ class TripFinancialService:
             ).delete()
             return
 
-        category, _ = TransactionCategory.objects.get_or_create(
-            name='Trip Payment',
-            type=TransactionCategory.TYPE_INCOME
+        category = get_cached_transaction_category(
+            'Trip Payment',
+            defaults={'type': TransactionCategory.TYPE_INCOME},
         )
 
         # Resolve effective company account: explicit trip company_account, else owned vehicle's account.
@@ -79,15 +89,18 @@ class TripFinancialService:
         user = trip.created_by or getattr(trip, '_current_user', None)
 
         batch_voucher = getattr(trip, '_batch_voucher', None)
-        customer_accrual_qs = FinancialRecord.all_objects.filter(
-            associated_trip=trip,
-            record_type=FinancialRecord.RECORD_TYPE_INVOICE,
-        ).exclude(category__name='Lorry Hire').select_related('voucher')
+        if getattr(trip, '_is_new_trip_accrual', False):
+            existing_rec = None
+        else:
+            customer_accrual_qs = FinancialRecord.all_objects.filter(
+                associated_trip=trip,
+                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+            ).exclude(category__name='Lorry Hire').select_related('voucher')
 
-        # Restore only a single canonical customer accrual and soft-delete any active duplicates
-        existing_rec = TripFinancialService._resolve_canonical_accrual(
-            customer_accrual_qs, preferred_party=trip.party
-        )
+            # Restore only a single canonical customer accrual and soft-delete any active duplicates
+            existing_rec = TripFinancialService._resolve_canonical_accrual(
+                customer_accrual_qs, preferred_party=trip.party
+            )
 
         if existing_rec and existing_rec.voucher:
             voucher = existing_rec.voucher
@@ -245,10 +258,16 @@ class TripFinancialService:
                 FinancialRecord.all_objects.filter(pk__in=cr_handoff_ids).update(
                     superseded_by_bill=cr_bill
                 )
+                if cr_bill.party_id:
+                    from ledger.signals.context import is_ledger_refresh_deferred, queue_party_refresh
+                    if is_ledger_refresh_deferred():
+                        queue_party_refresh(cr_bill.party_id)
+                    else:
+                        cr_bill.party.refresh_balance()
             for r in vendor_accruals:
                 if r.voucher_id:
                     r.voucher.update_totals()
-            if voucher:
+            if voucher and not getattr(voucher, '_defer_totals_update', False):
                 voucher.update_totals()
             return
 
@@ -262,6 +281,7 @@ class TripFinancialService:
         """
         from ledger.models import FinancialRecord, FinancialVoucher, TransactionCategory
         from ledger.services import VoucherService
+        from ledger.signals.context import get_cached_transaction_category
 
         account = getattr(trip, 'effective_company_account', None)
         if account is None and trip.vehicle and trip.vehicle.company_account_id:
@@ -272,18 +292,21 @@ class TripFinancialService:
         if (trip.vehicle and trip.vehicle.is_attached and
                 trip.vehicle.vendor and trip.vendor_hire_amount > 0):
             vendor = trip.vehicle.vendor
-            lorry_hire_cat, _ = TransactionCategory.objects.get_or_create(
-                name='Lorry Hire',
-                defaults={'type': TransactionCategory.TYPE_EXPENSE}
+            lorry_hire_cat = get_cached_transaction_category(
+                'Lorry Hire',
+                defaults={'type': TransactionCategory.TYPE_EXPENSE},
             )
-            vendor_accrual_qs = FinancialRecord.all_objects.filter(
-                associated_trip=trip,
-                record_type=FinancialRecord.RECORD_TYPE_INVOICE,
-                category=lorry_hire_cat,
-            ).select_related('voucher')
-            existing_vendor_rec = TripFinancialService._resolve_canonical_accrual(
-                vendor_accrual_qs, preferred_party=vendor
-            )
+            if getattr(trip, '_is_new_trip_accrual', False):
+                existing_vendor_rec = None
+            else:
+                vendor_accrual_qs = FinancialRecord.all_objects.filter(
+                    associated_trip=trip,
+                    record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                    category=lorry_hire_cat,
+                ).select_related('voucher')
+                existing_vendor_rec = TripFinancialService._resolve_canonical_accrual(
+                    vendor_accrual_qs, preferred_party=vendor
+                )
 
             if voucher is None:
                 if existing_vendor_rec and existing_vendor_rec.voucher:
@@ -344,18 +367,20 @@ class TripFinancialService:
                     recorded_by=user,
                     verification_status=FinancialVoucher.STATUS_PENDING,
                 )
-            voucher.update_totals()
+            if not getattr(voucher, '_defer_totals_update', False):
+                voucher.update_totals()
         else:
-            lorry_hire_cat = TransactionCategory.objects.filter(
-                name='Lorry Hire'
-            ).first()
-            if lorry_hire_cat:
-                FinancialRecord.objects.filter(
-                    associated_trip=trip,
-                    record_type=FinancialRecord.RECORD_TYPE_INVOICE,
-                    category=lorry_hire_cat
-                ).delete()
-            if voucher:
+            if not getattr(trip, '_is_new_trip_accrual', False):
+                lorry_hire_cat = TransactionCategory.objects.filter(
+                    name='Lorry Hire'
+                ).first()
+                if lorry_hire_cat:
+                    FinancialRecord.objects.filter(
+                        associated_trip=trip,
+                        record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                        category=lorry_hire_cat
+                    ).delete()
+            if voucher and not getattr(voucher, '_defer_totals_update', False):
                 voucher.update_totals()
 
     @staticmethod
@@ -392,6 +417,155 @@ class TripFinancialService:
             del trip._updating_financial_caches
 
     @staticmethod
+    def _get_bill_pool(bill, bill_pool_cache=None):
+        """Compute total payments/adjustments pool for a bill once, with optional caching."""
+        from ledger.models import FinancialRecord, TransactionCategory
+
+        if bill_pool_cache is not None and bill.pk in bill_pool_cache:
+            return bill_pool_cache[bill.pk]
+
+        direct_bill = bill.financial_records.exclude(
+            record_type=FinancialRecord.RECORD_TYPE_INVOICE
+        ).exclude(
+            bill_allocations__bill=bill
+        ).filter(
+            Q(category__type=TransactionCategory.TYPE_INCOME) |
+            Q(category__name__in=["Deductions", "TDS", "Shortage", "Credit Note", "Debit Note"])
+        ).aggregate(total=Sum('amount'))['total'] or 0
+
+        bill_allocs = bill.payment_allocations.aggregate(
+            total=Sum('amount')
+        )['total'] or 0
+
+        adjustments = 0
+        for adj in bill.adjustment_bills.select_related('category').all():
+            if adj.category:
+                if adj.category.name == 'Credit Note':
+                    adjustments += adj.rounded_total
+                elif adj.category.name == 'Debit Note':
+                    adjustments -= adj.rounded_total
+
+        bill_pool = direct_bill + bill_allocs + adjustments
+        if bill_pool_cache is not None:
+            bill_pool_cache[bill.pk] = bill_pool
+        return bill_pool
+
+    @staticmethod
+    def bulk_update_trip_financial_caches(trips, trip_bill_map=None, bill_pool_cache=None):
+        """
+        Batch-recalculate and bulk-update payment caches for a collection of trips
+        using O(1) SQL aggregations instead of per-trip queries.
+        """
+        from ledger.models import BillTrip, FinancialRecord, TransactionCategory, TripAllocation
+        from trips.models import Trip
+
+        trip_list = [t for t in trips if t.pk]
+        if not trip_list:
+            return
+
+        trip_ids = [t.pk for t in trip_list]
+
+        direct_rows = (
+            FinancialRecord.objects.filter(
+                associated_trip_id__in=trip_ids,
+                party_id=F('associated_trip__party_id'),
+            )
+            .exclude(record_type=FinancialRecord.RECORD_TYPE_INVOICE)
+            .exclude(
+                Exists(
+                    TripAllocation.objects.filter(
+                        financial_record_id=OuterRef('pk'),
+                        trip_id=OuterRef('associated_trip_id'),
+                    )
+                )
+            )
+            .filter(
+                Q(category__type=TransactionCategory.TYPE_INCOME)
+                | Q(category__name__in=["Deductions", "TDS", "Shortage"])
+            )
+            .values('associated_trip_id')
+            .annotate(total=Sum('amount'))
+        )
+        direct_by_trip = {r['associated_trip_id']: r['total'] or Decimal('0') for r in direct_rows}
+
+        alloc_rows = (
+            TripAllocation.objects.filter(
+                trip_id__in=trip_ids,
+                financial_record__party_id=F('trip__party_id'),
+            )
+            .values('trip_id')
+            .annotate(total=Sum('amount'))
+        )
+        alloc_by_trip = {r['trip_id']: r['total'] or Decimal('0') for r in alloc_rows}
+
+        if trip_bill_map is None:
+            trip_bill_map = {}
+            for bt in (
+                BillTrip.objects.filter(
+                    trip_id__in=trip_ids,
+                    bill__customer_bill__isnull=True,
+                )
+                .exclude(bill__category__name='Lorry Hire')
+                .filter(Q(bill__party=F('trip__party')) | ~Q(bill__party__party_type='Creditor'))
+                .select_related('bill__category', 'bill__party')
+            ):
+                if bt.trip_id not in trip_bill_map:
+                    trip_bill_map[bt.trip_id] = bt.bill
+
+        if bill_pool_cache is None:
+            bill_pool_cache = {}
+
+        changed_trips = []
+        for trip in trip_list:
+            if not trip.party_id:
+                received = Decimal('0')
+            else:
+                direct = direct_by_trip.get(trip.pk, 0)
+                allocated = alloc_by_trip.get(trip.pk, 0)
+                bill = trip_bill_map.get(trip.pk)
+                if bill:
+                    if bill.payment_status_cached == 'Paid':
+                        received = trip.total_revenue_cached
+                    else:
+                        bill_pool = TripFinancialService._get_bill_pool(
+                            bill, bill_pool_cache=bill_pool_cache
+                        )
+                        if bill_pool > 0 and bill.total_amount_cached > 0:
+                            share = (trip.total_revenue_cached / bill.total_amount_cached) * bill_pool
+                            received = direct + allocated + share
+                        else:
+                            received = direct + allocated
+                else:
+                    received = direct + allocated
+
+            total_rev = trip.total_revenue_cached
+            outstanding = total_rev - received
+            if total_rev <= 0:
+                status = trip.PAYMENT_STATUS_UNPAID
+            elif received >= total_rev:
+                status = trip.PAYMENT_STATUS_PAID
+            elif received > 0:
+                status = trip.PAYMENT_STATUS_PARTIAL
+            else:
+                status = trip.PAYMENT_STATUS_UNPAID
+
+            if (
+                trip.amount_received_cached != received
+                or trip.outstanding_balance_cached != outstanding
+                or trip.payment_status_cached != status
+            ):
+                trip.amount_received_cached = received
+                trip.outstanding_balance_cached = outstanding
+                trip.payment_status_cached = status
+                changed_trips.append(trip)
+
+        if changed_trips:
+            Trip.objects.bulk_update(
+                changed_trips,
+                ['amount_received_cached', 'outstanding_balance_cached', 'payment_status_cached'],
+            )
+
+    @staticmethod
     def calculate_trip_received_amount(trip, bill_pool_cache=None):
         """
         Helper to calculate amount received.
@@ -426,33 +600,9 @@ class TripFinancialService:
             if bill.payment_status_cached == 'Paid':
                 return trip.total_revenue_cached
 
-            if bill_pool_cache is not None and bill.pk in bill_pool_cache:
-                bill_pool = bill_pool_cache[bill.pk]
-            else:
-                direct_bill = bill.financial_records.exclude(
-                    record_type=FinancialRecord.RECORD_TYPE_INVOICE
-                ).exclude(
-                    bill_allocations__bill=bill
-                ).filter(
-                    Q(category__type=TransactionCategory.TYPE_INCOME) | 
-                    Q(category__name__in=["Deductions", "TDS", "Shortage", "Credit Note", "Debit Note"])
-                ).aggregate(total=Sum('amount'))['total'] or 0
-
-                bill_allocs = bill.payment_allocations.aggregate(
-                    total=Sum('amount')
-                )['total'] or 0
-                
-                adjustments = 0
-                for adj in bill.adjustment_bills.select_related('category').all():
-                    if adj.category:
-                        if adj.category.name == 'Credit Note':
-                            adjustments += adj.rounded_total
-                        elif adj.category.name == 'Debit Note':
-                            adjustments -= adj.rounded_total
-                
-                bill_pool = direct_bill + bill_allocs + adjustments
-                if bill_pool_cache is not None:
-                    bill_pool_cache[bill.pk] = bill_pool
+            bill_pool = TripFinancialService._get_bill_pool(
+                bill, bill_pool_cache=bill_pool_cache
+            )
 
             if bill_pool > 0:
                 bill_total = bill.total_amount_cached

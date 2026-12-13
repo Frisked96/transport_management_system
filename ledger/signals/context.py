@@ -17,6 +17,7 @@ def _get_state():
             'account_ids': set(),
             'trip_ids': set(),
             'bill_ids': set(),
+            'categories': {},
         }
         _ledger_signal_state.data = state
     return state
@@ -46,6 +47,27 @@ def queue_trip_refresh(trip_id):
 def queue_bill_refresh(bill_id):
     if bill_id:
         _get_state()['bill_ids'].add(bill_id)
+
+
+def get_cached_transaction_category(name, defaults=None):
+    """
+    Fetch or create a TransactionCategory, caching it for the active
+    `deferred_ledger_refresh` scope so bulk loops avoid repeating lookups.
+    """
+    from ledger.models import TransactionCategory
+
+    deferred = is_ledger_refresh_deferred()
+    state = _get_state() if deferred else None
+    if state is not None and name in state['categories']:
+        return state['categories'][name]
+
+    cat, _ = TransactionCategory.objects.get_or_create(
+        name=name,
+        defaults=defaults or {},
+    )
+    if state is not None:
+        state['categories'][name] = cat
+    return cat
 
 
 def _flush_deferred_refreshes(bill_ids, trip_ids, party_ids, account_ids):
@@ -113,9 +135,9 @@ def _flush_deferred_refreshes(bill_ids, trip_ids, party_ids, account_ids):
             bill = trip_bill_map.get(trip.pk)
             trip._is_billed_cache = bill is not None
             trip._associated_bill_cache = bill
-            TripFinancialService.update_trip_financial_caches(
-                trip, bill_pool_cache=bill_pool_cache
-            )
+        TripFinancialService.bulk_update_trip_financial_caches(
+            trips, trip_bill_map=trip_bill_map, bill_pool_cache=bill_pool_cache
+        )
 
     # 2. Parties
     if party_ids:
@@ -147,6 +169,7 @@ def deferred_ledger_refresh():
             state['account_ids'].clear()
             state['trip_ids'].clear()
             state['bill_ids'].clear()
+            state['categories'].clear()
         raise
     else:
         state['depth'] -= 1
@@ -160,5 +183,6 @@ def deferred_ledger_refresh():
             state['trip_ids'].clear()
             state['party_ids'].clear()
             state['account_ids'].clear()
+            state['categories'].clear()
             if bill_ids or trip_ids or party_ids or account_ids:
                 _flush_deferred_refreshes(bill_ids, trip_ids, party_ids, account_ids)

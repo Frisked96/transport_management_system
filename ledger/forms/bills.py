@@ -7,9 +7,46 @@ from django import forms
 from django.db import models, transaction
 
 from ledger.models import Bill, BillTrip, BillItem, CompanyAccount, TransactionCategory, Party
+from ledger.signals import deferred_ledger_refresh
 from ledger.utils import sort_trips_for_bill_generation, parse_numeric_lr
+from accounts.signals import deferred_activity_logging
 from trips.models import Trip
 from fleet.models import Vehicle
+
+
+def _sync_bill_trips_bulk(bill, trip_entries):
+    """
+    Bulk-sync BillTrip rows for `bill` from a list of `(trip, lr_no, discount)` tuples,
+    deleting stale rows and batching inserts/updates.
+    """
+    selected_ids = {t.pk for t, _, _ in trip_entries}
+    existing_by_trip = {bt.trip_id: bt for bt in bill.bill_trips.all()}
+    stale_ids = [bt.pk for tid, bt in existing_by_trip.items() if tid not in selected_ids]
+    if stale_ids:
+        BillTrip.objects.filter(pk__in=stale_ids).delete()
+
+    to_create = []
+    to_update = []
+    for trip, lr_no, discount in trip_entries:
+        disc_val = Decimal(str(discount or 0))
+        existing_bt = existing_by_trip.get(trip.pk)
+        if existing_bt:
+            if existing_bt.lr_no != lr_no or existing_bt.discount != disc_val:
+                existing_bt.lr_no = lr_no
+                existing_bt.discount = disc_val
+                to_update.append(existing_bt)
+        else:
+            to_create.append(BillTrip(
+                bill=bill,
+                trip=trip,
+                lr_no=lr_no,
+                discount=disc_val,
+            ))
+
+    if to_create:
+        BillTrip.objects.bulk_create(to_create)
+    if to_update:
+        BillTrip.objects.bulk_update(to_update, ['lr_no', 'discount'])
 
 
 class BillForm(forms.ModelForm):
@@ -260,7 +297,7 @@ class BillForm(forms.ModelForm):
     def save(self, commit=True):
         instance = super().save(commit=False)
         if commit:
-            with transaction.atomic():
+            with transaction.atomic(), deferred_ledger_refresh(), deferred_activity_logging():
                 instance._suppress_billtrip_sync = True
 
                 # Parse items_data if Standard bill
@@ -348,9 +385,8 @@ class BillForm(forms.ModelForm):
                     )
                 )
 
-                instance.bill_trips.exclude(trip__in=selected_trips).delete()
-
                 trips_to_update = []
+                bill_trip_entries = []
                 for trip in selected_trips:
                     extra = trips_extra.get(str(trip.id)) or trips_extra.get(trip.id)
                     
@@ -371,15 +407,10 @@ class BillForm(forms.ModelForm):
                         trip.lr_no = lr_no
                         trips_to_update.append(trip)
 
-                    BillTrip.objects.update_or_create(
-                        bill=instance,
-                        trip=trip,
-                        defaults={
-                            'lr_no': lr_no,
-                            'discount': discount
-                        }
-                    )
-                
+                    bill_trip_entries.append((trip, lr_no, discount))
+
+                _sync_bill_trips_bulk(instance, bill_trip_entries)
+
                 if trips_to_update:
                     Trip.objects.bulk_update(trips_to_update, ['lr_no'])
                 
@@ -629,7 +660,7 @@ class VendorBillBookingForm(forms.ModelForm):
 
         if commit:
             from ledger.services import TripFinancialService
-            with transaction.atomic():
+            with transaction.atomic(), deferred_ledger_refresh(), deferred_activity_logging():
                 instance._suppress_billtrip_sync = True
                 instance.save()
 
@@ -643,29 +674,25 @@ class VendorBillBookingForm(forms.ModelForm):
                         bill_trips__bill=instance
                     ).exclude(pk__in=selected_ids)
                 )
-                instance.bill_trips.exclude(trip_id__in=selected_ids).delete()
 
-                # Update trip.vendor_hire_amount if modified and create/update BillTrip rows
+                # Update trip.vendor_hire_amount if modified and build bulk BillTrip list
+                trips_hire_to_update = []
+                bill_trip_entries = []
                 for entry in parsed_entries:
                     trip = entry['trip']
                     new_hire = entry['vendor_hire_amount']
                     lr_no = entry['lr_no'] or trip.lr_no or ''
 
                     if (trip.vendor_hire_amount or Decimal('0.00')) != new_hire:
-                        trip._updating_from_vendor_bill = True
                         trip.vendor_hire_amount = new_hire
-                        trip.save(update_fields=['vendor_hire_amount'])
-                        if hasattr(trip, '_updating_from_vendor_bill'):
-                            del trip._updating_from_vendor_bill
+                        trips_hire_to_update.append(trip)
 
-                    BillTrip.objects.update_or_create(
-                        bill=instance,
-                        trip=trip,
-                        defaults={
-                            'lr_no': lr_no,
-                            'discount': entry['discount'],
-                        }
-                    )
+                    bill_trip_entries.append((trip, lr_no, entry['discount']))
+
+                if trips_hire_to_update:
+                    Trip.objects.bulk_update(trips_hire_to_update, ['vendor_hire_amount'])
+
+                _sync_bill_trips_bulk(instance, bill_trip_entries)
 
                 instance._suppress_billtrip_sync = False
                 instance.update_financial_caches()

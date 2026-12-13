@@ -3,8 +3,11 @@ Forms for Trips application
 """
 from decimal import Decimal, ROUND_HALF_UP
 from django import forms
+from django.forms import BaseModelFormSet
 from .models import Trip, Route
 from fleet.models import Vehicle
+from drivers.models import Driver
+from ledger.models import CompanyAccount, Party
 
 class RouteForm(forms.ModelForm):
     """
@@ -106,6 +109,8 @@ class TripForm(forms.ModelForm):
         }
 
     def __init__(self, *args, **kwargs):
+        shared_lookup = kwargs.pop('_shared_lookup', None)
+        self._shared_lookup_fields = set(shared_lookup.keys()) if shared_lookup else set()
         super().__init__(*args, **kwargs)
         
         # Route and Party are now mandatory
@@ -114,13 +119,27 @@ class TripForm(forms.ModelForm):
         self.fields['date'].required = True
         self.fields['company_account'].required = False
         self.fields['company_account'].empty_label = "Optional / Auto from Vehicle"
-        from ledger.models import CompanyAccount
         self.fields['company_account'].queryset = CompanyAccount.objects.all().order_by('name')
         
         # Filter vehicles to only show active ones
         self.fields['vehicle'].queryset = Vehicle.objects.filter(
             status=Vehicle.STATUS_ACTIVE
         ).order_by('registration_plate')
+
+        if shared_lookup:
+            for fname, lookup_map in shared_lookup.items():
+                field = self.fields.get(fname)
+                if field and lookup_map:
+                    orig_to_python = field.to_python
+
+                    def _cached_to_python(value, _map=lookup_map, _orig=orig_to_python, _empty=field.empty_values):
+                        if value not in _empty:
+                            obj = _map.get(str(value))
+                            if obj is not None:
+                                return obj
+                        return _orig(value)
+
+                    field.to_python = _cached_to_python
         
         # Disable fields if trip is billed or has an active LR Slip
         if self.instance and self.instance.pk:
@@ -176,6 +195,13 @@ class TripForm(forms.ModelForm):
             if isinstance(field.widget, (forms.TextInput, forms.Select, forms.Textarea, forms.DateTimeInput, forms.DateInput, forms.NumberInput)):
                 field.widget.attrs.update({'class': tailwind_classes})
 
+    def _get_validation_exclusions(self):
+        exclude = super()._get_validation_exclusions()
+        for fname in self._shared_lookup_fields:
+            if fname not in self._errors and self.cleaned_data.get(fname) is not None:
+                exclude.add(fname)
+        return exclude
+
     def clean_gst_type_snapshot(self):
         val = self.cleaned_data.get('gst_type_snapshot')
         if not val:
@@ -219,3 +245,54 @@ class TripForm(forms.ModelForm):
                 Decimal(str(weight)) * Decimal(str(vendor_hire_rate))
             ).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
         return cleaned_data
+
+
+class BaseTripFormSet(BaseModelFormSet):
+    """
+    Formset that preloads distinct submitted foreign-key objects once per batch
+    so 100-row validation avoids N+1 ModelChoiceField queries.
+    """
+    def __init__(self, *args, **kwargs):
+        self._shared_lookup = None
+        super().__init__(*args, **kwargs)
+
+    def _ensure_shared_lookup(self):
+        if self._shared_lookup is not None or not self.is_bound:
+            return
+        try:
+            total = self.management_form.cleaned_data.get('TOTAL_FORMS') or 0
+        except forms.ValidationError:
+            self._shared_lookup = {}
+            return
+        if total <= 1:
+            self._shared_lookup = {}
+            return
+
+        field_specs = {
+            'company_account': CompanyAccount.objects.all(),
+            'vehicle': Vehicle.objects.filter(status=Vehicle.STATUS_ACTIVE).select_related('company_account', 'vendor'),
+            'driver': Driver.objects.select_related('user'),
+            'party': Party.objects.all(),
+            'route': Route.objects.all(),
+        }
+        pks_by_field = {fname: set() for fname in field_specs}
+        for idx in range(total):
+            row_prefix = f"{self.prefix}-{idx}-"
+            for fname in field_specs:
+                raw = self.data.get(row_prefix + fname)
+                if raw and str(raw).isdigit():
+                    pks_by_field[fname].add(int(raw))
+
+        lookup = {}
+        for fname, qs in field_specs.items():
+            ids = pks_by_field[fname]
+            if ids:
+                lookup[fname] = {str(obj.pk): obj for obj in qs.filter(pk__in=ids)}
+        self._shared_lookup = lookup
+
+    def get_form_kwargs(self, index):
+        kwargs = super().get_form_kwargs(index)
+        self._ensure_shared_lookup()
+        if self._shared_lookup:
+            kwargs['_shared_lookup'] = self._shared_lookup
+        return kwargs

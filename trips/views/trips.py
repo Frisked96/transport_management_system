@@ -1,6 +1,7 @@
 """
 Core CRUD views for Trip model.
 """
+from collections import Counter
 from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
@@ -17,7 +18,7 @@ from django.forms import modelformset_factory
 from django.core.cache import cache
 
 from trips.models import Trip, Route
-from trips.forms import TripForm
+from trips.forms import TripForm, BaseTripFormSet
 from .mixins import BaseTripPermissionMixin
 
 
@@ -239,6 +240,7 @@ class TripDetailView(LoginRequiredMixin, BaseTripPermissionMixin, DetailView):
 TripFormSet = modelformset_factory(
     Trip,
     form=TripForm,
+    formset=BaseTripFormSet,
     extra=1,
     can_delete=True
 )
@@ -328,6 +330,10 @@ class TripCreateView(LoginRequiredMixin, PermissionRequiredMixin, View):
         # Standard formset processing
         formset = TripFormSet(request.POST, queryset=Trip.objects.none())
         if formset.is_valid():
+            from accounts.signals import deferred_activity_logging
+            from ledger.models import Sequence
+            from ledger.signals import deferred_ledger_refresh
+
             with transaction.atomic():
                 instances = formset.save(commit=False)
                 if not instances:
@@ -357,16 +363,65 @@ class TripCreateView(LoginRequiredMixin, PermissionRequiredMixin, View):
                         description=f"Bulk Trip Creation ({len(instances)} Trips)"
                     )
 
-                for instance in instances:
-                    instance.created_by = request.user
-                    if not instance.date:
-                        instance.date = timezone.now().date()
-                    if batch_voucher:
-                        instance._batch_voucher = batch_voucher
-                    instance.save()
+                seq_counts = Counter()
+                entry_records_needed = 0
+                for inst in instances:
+                    if not inst.trip_number and inst.vehicle_id:
+                        seq_counts[f"trip_total_{inst.vehicle_id}"] += 1
+                    if inst.party_id:
+                        entry_records_needed += 1
+                    if (
+                        inst.vehicle_id
+                        and inst.vehicle.is_attached
+                        and inst.vehicle.vendor_id
+                        and (inst.vendor_hire_amount or 0) > 0
+                    ):
+                        entry_records_needed += 1
+                if entry_records_needed:
+                    seq_counts['financial_record_entry_number'] = entry_records_needed
 
-                if batch_voucher:
-                    batch_voucher.update_totals()
+                with deferred_ledger_refresh(), deferred_activity_logging(), Sequence.reserve_batch(seq_counts):
+                    if batch_voucher:
+                        batch_voucher._defer_totals_update = True
+                    try:
+                        for instance in instances:
+                            instance.created_by = request.user
+                            if not instance.date:
+                                instance.date = timezone.now().date()
+                            if batch_voucher:
+                                instance._batch_voucher = batch_voucher
+                            instance._defer_trip_number_recalc = True
+                            try:
+                                instance.save()
+                            finally:
+                                if hasattr(instance, '_defer_trip_number_recalc'):
+                                    del instance._defer_trip_number_recalc
+                    finally:
+                        if batch_voucher and hasattr(batch_voucher, '_defer_totals_update'):
+                            del batch_voucher._defer_totals_update
+
+                    # Recalculate trip numbers once per vehicle if any trip was inserted before an existing date
+                    min_date_by_vehicle = {}
+                    vehicles_by_id = {}
+                    for inst in instances:
+                        if inst.vehicle_id and inst.date:
+                            vehicles_by_id[inst.vehicle_id] = inst.vehicle
+                            prev_min = min_date_by_vehicle.get(inst.vehicle_id)
+                            if prev_min is None or inst.date < prev_min:
+                                min_date_by_vehicle[inst.vehicle_id] = inst.date
+                    if min_date_by_vehicle:
+                        from django.db.models import Q
+                        out_of_order_q = Q()
+                        for vid, min_dt in min_date_by_vehicle.items():
+                            out_of_order_q |= Q(vehicle_id=vid, date__gt=min_dt)
+                        vehicles_needing_recalc = set(
+                            Trip.objects.filter(out_of_order_q).values_list('vehicle_id', flat=True).distinct()
+                        )
+                        for vid in vehicles_needing_recalc:
+                            Trip.recalculate_vehicle_trip_numbers(vehicles_by_id[vid])
+
+                    if batch_voucher:
+                        batch_voucher.update_totals()
 
             count = len(instances)
             trip_str = "Trip" if count == 1 else "Trips"

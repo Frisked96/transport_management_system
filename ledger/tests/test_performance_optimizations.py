@@ -299,3 +299,156 @@ class LedgerPerformanceOptimizationTests(TestCase):
         self.assertEqual(b2.outstanding_balance_cached, Decimal('5000.00'))
         self.assertEqual(self.party.current_balance_cached, Decimal('5000.00'))
         self.assertEqual(self.account.current_balance_cached, Decimal('15000.00'))
+
+    def test_bulk_100_trips_create_and_bill_query_budget_and_balance_integrity(self):
+        """
+        Regression test for 100-trip bulk creation + single consolidated billing:
+        - Does not hit TooManyFieldsSent
+        - Keeps query counts O(1) overhead per batch rather than N+1
+        - Leaves debtor and creditor balances exact without manual refresh_balance()
+        """
+        from datetime import date, timedelta
+        from django.contrib.admin.models import LogEntry
+        from ledger.models import Sequence
+
+        vendor = Party.objects.create(
+            name='Perf Vendor Ltd',
+            party_type=Party.TYPE_CREDITOR,
+            opening_balance=Decimal('0.00'),
+        )
+        attached_vehicle = Vehicle.objects.create(
+            registration_plate='MH12ATT1',
+            ownership=Vehicle.OWNERSHIP_ATTACHED,
+            vendor=vendor,
+            company_account=self.account,
+        )
+        # Warm up ActiveUserMiddleware
+        self.client.get(reverse('trip-list'))
+
+        base_date = date(2026, 12, 1)
+        post_trips = {
+            'form-TOTAL_FORMS': '100',
+            'form-INITIAL_FORMS': '0',
+            'form-MIN_NUM_FORMS': '0',
+            'form-MAX_NUM_FORMS': '1000',
+        }
+        for i in range(100):
+            veh = self.vehicle if i < 50 else attached_vehicle
+            p = f'form-{i}-'
+            post_trips[p + 'date'] = (base_date + timedelta(days=i % 5)).isoformat()
+            post_trips[p + 'lr_source'] = Trip.LR_SOURCE_OWN
+            post_trips[p + 'lr_no'] = str(2000 + i)
+            post_trips[p + 'vehicle'] = str(veh.pk)
+            post_trips[p + 'party'] = str(self.party.pk)
+            post_trips[p + 'route'] = str(self.route.pk)
+            post_trips[p + 'gst_type_snapshot'] = Bill.GST_TYPE_GST
+            post_trips[p + 'revenue_type'] = Trip.REVENUE_PER_TON
+            post_trips[p + 'weight'] = '41.87' if i % 2 == 0 else '38.50'
+            post_trips[p + 'rate_per_ton'] = '2450.00'
+            if veh.is_attached:
+                post_trips[p + 'vendor_hire_rate'] = '2300.00'
+                post_trips[p + 'vendor_hire_amount'] = '0'
+            else:
+                post_trips[p + 'vendor_hire_amount'] = '0'
+
+        with CaptureQueriesContext(connection) as trip_ctx:
+            trip_resp = self.client.post(reverse('trip-create'), post_trips)
+        self.assertEqual(trip_resp.status_code, 302)
+        self.assertLessEqual(len(trip_ctx), 400)
+
+        trips = list(Trip.objects.order_by('id'))
+        self.assertEqual(len(trips), 100)
+        self.assertEqual(
+            Sequence.objects.get(key='financial_record_entry_number').value,
+            150,
+        )
+        self.assertGreaterEqual(LogEntry.objects.filter(user=self.user).count(), 251)
+
+        trips_data = json.dumps({str(t.pk): {'lr_no': t.lr_no, 'discount': 0} for t in trips})
+        bill_post = {
+            'issuer': str(self.account.pk),
+            'party': str(self.party.pk),
+            'date': '2026-12-12',
+            'bill_type': Bill.TYPE_TRIP,
+            'gst_type': Bill.GST_TYPE_GST,
+            'gst_rate': '18',
+            'use_roundoff': 'on',
+            'auto_generate_creditor_bill': 'on',
+            'trips': [str(t.pk) for t in trips],
+            'trips_data': trips_data,
+            'items_data': '[]',
+        }
+        with CaptureQueriesContext(connection) as bill_ctx:
+            bill_resp = self.client.post(reverse('bill-create'), bill_post)
+        self.assertEqual(bill_resp.status_code, 302)
+        self.assertLessEqual(len(bill_ctx), 260)
+
+        cust_bill = Bill.objects.get(customer_bill__isnull=True)
+        creditor_bill = Bill.objects.get(customer_bill=cust_bill)
+        self.party.refresh_from_db()
+        vendor.refresh_from_db()
+        # Debtor and vendor cached balances must match exact bill totals immediately (no double counting)
+        self.assertEqual(self.party.current_balance_cached, cust_bill.rounded_total)
+        self.assertEqual(vendor.current_balance_cached, -creditor_bill.rounded_total)
+
+    def test_bulk_update_trip_financial_caches_matches_single_trip_calculation(self):
+        """
+        Verify TripFinancialService.bulk_update_trip_financial_caches produces exact
+        parity with single-trip calculate_trip_received_amount across direct, allocated, and bill-pool shares.
+        """
+        from ledger.models import TripAllocation
+        from ledger.services import TripFinancialService
+
+        t1 = self._create_trip(weight=Decimal('10.00'))  # 10,000
+        t2 = self._create_trip(weight=Decimal('20.00'))  # 20,000
+        bill = Bill.objects.create(
+            issuer=self.account,
+            party=self.party,
+            date=timezone.now().date(),
+            bill_type=Bill.TYPE_TRIP,
+            gst_type=Bill.GST_TYPE_NONE,
+            gst_rate=Decimal('0'),
+            use_roundoff=False,
+        )
+        BillTrip.objects.create(bill=bill, trip=t1, lr_no='1')
+        BillTrip.objects.create(bill=bill, trip=t2, lr_no='2')
+        bill.update_financial_caches()
+
+        # Direct payment on t1 (1,000) + TripAllocation on t2 (2,500) + Bill-level payment (3,000)
+        FinancialRecord.objects.create(
+            date=timezone.now().date(),
+            account=self.account,
+            party=self.party,
+            category=self.cat_trip,
+            associated_trip=t1,
+            amount=Decimal('1000.00'),
+        )
+        rec_alloc = FinancialRecord.objects.create(
+            date=timezone.now().date(),
+            account=self.account,
+            party=self.party,
+            category=self.cat_trip,
+            amount=Decimal('2500.00'),
+        )
+        TripAllocation.objects.create(financial_record=rec_alloc, trip=t2, amount=Decimal('2500.00'))
+        FinancialRecord.objects.create(
+            date=timezone.now().date(),
+            account=self.account,
+            party=self.party,
+            category=self.cat_inv,
+            associated_bill=bill,
+            amount=Decimal('3000.00'),
+        )
+
+        t1.refresh_from_db()
+        t2.refresh_from_db()
+        expected_t1 = TripFinancialService.calculate_trip_received_amount(t1)
+        expected_t2 = TripFinancialService.calculate_trip_received_amount(t2)
+
+        TripFinancialService.bulk_update_trip_financial_caches([t1, t2])
+        t1.refresh_from_db()
+        t2.refresh_from_db()
+        self.assertEqual(t1.amount_received_cached, expected_t1)
+        self.assertEqual(t2.amount_received_cached, expected_t2)
+        self.assertEqual(t1.payment_status_cached, Trip.PAYMENT_STATUS_PARTIAL)
+        self.assertEqual(t2.payment_status_cached, Trip.PAYMENT_STATUS_PARTIAL)

@@ -217,6 +217,7 @@ GOOGLE_MAPS_API_KEY = config('GOOGLE_MAPS_API_KEY', default='')
 # File upload settings
 FILE_UPLOAD_MAX_MEMORY_SIZE = 10485760  # 10MB
 DATA_UPLOAD_MAX_MEMORY_SIZE = 10485760  # 10MB
+DATA_UPLOAD_MAX_NUMBER_FIELDS = 10000  # Support large multi-row bulk trip/ledger submissions
 
 # Fast password hasher for tests to eliminate PBKDF2 CPU bottlenecks
 if IS_TESTING:

@@ -4,7 +4,7 @@ Billing generation, numbering, and financial ledger synchronization service.
 from decimal import Decimal
 from collections import defaultdict
 from django.db import transaction, models
-from django.db.models import Sum, Q
+from django.db.models import F, Sum, Q
 from django.utils import timezone
 from transport_mgmt.utils import get_local_iso_timestamp
 
@@ -56,20 +56,109 @@ class BillingService:
             return issuer_obj.invoice_sequence_start
 
     @staticmethod
+    def _handoff_source_vouchers(voucher, accruals, bill, inv_disp, summary_template, set_vouchers=False):
+        """
+        Link source trip accrual vouchers to `voucher`, record a single hand-off audit event
+        per voucher if missing, and refresh their totals in batch when multiple vouchers exist.
+        """
+        from ledger.models import FinancialRecord, FinancialVoucher
+
+        source_trip_vouchers = {r.voucher for r in accruals if r.voucher_id}
+        if set_vouchers:
+            voucher.source_vouchers.set(source_trip_vouchers)
+        elif source_trip_vouchers:
+            voucher.source_vouchers.add(*source_trip_vouchers)
+
+        if not source_trip_vouchers:
+            return
+
+        actor = bill.created_by.username if bill.created_by else 'System'
+        ts = get_local_iso_timestamp()
+        summary = summary_template.format(inv_disp=inv_disp, bill_voucher=voucher.voucher_number)
+        vouchers_audit_changed = []
+        for tv in source_trip_vouchers:
+            already_logged = any(
+                ev.get('action') == 'handed_off_to_bill'
+                and ev.get('bill_id') == bill.pk
+                and ev.get('bill_voucher') == voucher.voucher_number
+                for ev in (tv.audit_log or [])
+            )
+            if not already_logged:
+                tv.audit_log = list(tv.audit_log or []) + [{
+                    'timestamp': ts,
+                    'action': 'handed_off_to_bill',
+                    'user': actor,
+                    'bill_id': bill.pk,
+                    'bill_number': inv_disp,
+                    'bill_voucher': voucher.voucher_number,
+                    'summary': summary,
+                }]
+                vouchers_audit_changed.append(tv)
+
+        if len(vouchers_audit_changed) == 1:
+            vouchers_audit_changed[0].save(update_fields=['audit_log'])
+        elif len(vouchers_audit_changed) > 1:
+            FinancialVoucher.objects.bulk_update(vouchers_audit_changed, ['audit_log'])
+
+        if len(source_trip_vouchers) == 1:
+            next(iter(source_trip_vouchers)).update_totals()
+        else:
+            # Batch-recompute totals for multiple source vouchers in one grouped query
+            voucher_ids = [tv.pk for tv in source_trip_vouchers]
+            trip_accrual_ids = [
+                tv.pk for tv in source_trip_vouchers
+                if tv.voucher_type == FinancialVoucher.VOUCHER_TYPE_TRIP_ACCRUAL
+                and tv.verification_status != FinancialVoucher.STATUS_DELETED
+            ]
+            other_vouchers = [tv for tv in source_trip_vouchers if tv.pk not in set(trip_accrual_ids)]
+            for tv in other_vouchers:
+                tv.update_totals()
+
+            if trip_accrual_ids:
+                inv_totals = dict(
+                    FinancialRecord.all_objects.filter(
+                        voucher_id__in=trip_accrual_ids,
+                        is_deleted=False,
+                        record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                    )
+                    .values('voucher_id')
+                    .annotate(total=Sum('amount'))
+                    .values_list('voucher_id', 'total')
+                )
+                vouchers_to_update = []
+                for tv in source_trip_vouchers:
+                    if tv.pk in set(trip_accrual_ids):
+                        tv.total_payment_amount = Decimal('0.00')
+                        tv.total_tds_amount = Decimal('0.00')
+                        tv.total_deduction_amount = Decimal('0.00')
+                        tv.total_settled_amount = inv_totals.get(tv.pk) or Decimal('0.00')
+                        vouchers_to_update.append(tv)
+                if vouchers_to_update:
+                    FinancialVoucher.objects.bulk_update(
+                        vouchers_to_update,
+                        ['total_payment_amount', 'total_tds_amount', 'total_deduction_amount', 'total_settled_amount'],
+                    )
+
+    @staticmethod
     def sync_bill_to_ledger(bill):
         """
         Synchronize the bill to the ledger by creating/updating a consolidated invoice record.
         """
         from ledger.models import FinancialRecord, FinancialVoucher, TransactionCategory, BillTrip, Bill
         from ledger.services import VoucherService
+        from ledger.signals.context import (
+            deferred_ledger_refresh,
+            get_cached_transaction_category,
+            queue_party_refresh,
+        )
 
         if not bill.pk:
             return
 
-        with transaction.atomic():
-            lorry_hire_cat, _ = TransactionCategory.objects.get_or_create(
-                name='Lorry Hire',
-                defaults={'type': TransactionCategory.TYPE_EXPENSE}
+        with transaction.atomic(), deferred_ledger_refresh():
+            lorry_hire_cat = get_cached_transaction_category(
+                'Lorry Hire',
+                defaults={'type': TransactionCategory.TYPE_EXPENSE},
             )
 
             # Resolve or create voucher for this bill
@@ -173,42 +262,29 @@ class BillingService:
                             superseded_by_bill=bill
                         )
                     source_trip_vouchers = {r.voucher for r in vendor_accruals if r.voucher_id}
-                    voucher.source_vouchers.set(source_trip_vouchers)
-                    if source_trip_vouchers:
-                        actor = bill.created_by.username if bill.created_by else 'System'
-                        for tv in source_trip_vouchers:
-                            already_logged = any(
-                                ev.get('action') == 'handed_off_to_bill'
-                                and ev.get('bill_id') == bill.pk
-                                and ev.get('bill_voucher') == voucher.voucher_number
-                                for ev in (tv.audit_log or [])
-                            )
-                            if not already_logged:
-                                tv.audit_log = list(tv.audit_log or []) + [{
-                                    'timestamp': get_local_iso_timestamp(),
-                                    'action': 'handed_off_to_bill',
-                                    'user': actor,
-                                    'bill_id': bill.pk,
-                                    'bill_number': inv_disp,
-                                    'bill_voucher': voucher.voucher_number,
-                                    'summary': f"Vendor hire billed under Vendor Bill {inv_disp} (Voucher {voucher.voucher_number})"
-                                }]
-                                tv.save(update_fields=['audit_log'])
-                            tv.update_totals()
+                    BillingService._handoff_source_vouchers(
+                        voucher=voucher,
+                        accruals=vendor_accruals,
+                        bill=bill,
+                        inv_disp=inv_disp,
+                        summary_template="Vendor hire billed under Vendor Bill {inv_disp} (Voucher {bill_voucher})",
+                        set_vouchers=True,
+                    )
 
                 voucher.update_totals()
                 if bill.original_bill:
                     BillingService.update_bill_financial_caches(bill.original_bill)
-                bill.party.refresh_balance()
+                if bill.party_id:
+                    queue_party_refresh(bill.party_id)
                 return
 
             # Case B: Customer / Standard Bill
             # 1. Update/Create consolidated record for Customer
             category = bill.category
             if not category:
-                category, _ = TransactionCategory.objects.get_or_create(
-                    name='Trip Payment',
-                    type=TransactionCategory.TYPE_INCOME
+                category = get_cached_transaction_category(
+                    'Trip Payment',
+                    defaults={'type': TransactionCategory.TYPE_INCOME},
                 )
 
             total_revenue = bill.rounded_total
@@ -303,26 +379,39 @@ class BillingService:
                         ]
                         BillItem.objects.bulk_create(new_items)
 
-                    BillingService.update_bill_financial_caches(cr_dn)
+                    BillingService.update_bill_financial_caches(cr_dn, update_trips=False)
                     cr_dn.sync_to_ledger()
-                    BillingService.update_bill_financial_caches(cr_bill)
-                    cr_bill.party.refresh_balance()
+                    BillingService.update_bill_financial_caches(cr_bill, update_trips=False)
+                    if cr_bill.party_id:
+                        queue_party_refresh(cr_bill.party_id)
 
             if bill.category and bill.category.name in ['Credit Note', 'Debit Note']:
+                if bill.party_id:
+                    queue_party_refresh(bill.party_id)
                 return
 
             if bill.bill_type != Bill.TYPE_TRIP:
+                if bill.party_id:
+                    queue_party_refresh(bill.party_id)
                 return
+
+            # Fetch customer bill trips once with vehicle & vendor preloaded
+            bill_trips_list = list(bill.trips.select_related('vehicle__vendor').all())
+            bill_trip_ids = [t.pk for t in bill_trips_list]
 
             # 2. Hand off individual CUSTOMER trip accruals to this Bill
             # without soft-deleting their trip_accrual vouchers.
             # Vendor (Lorry Hire) accruals are only superseded by a Creditor Bill.
-            trip_accruals = list(
-                FinancialRecord.all_objects.filter(
-                    associated_trip__in=bill.trips.all(),
-                    record_type=FinancialRecord.RECORD_TYPE_INVOICE,
-                    is_deleted=False,
-                ).exclude(category=lorry_hire_cat).select_related('voucher')
+            trip_accruals = (
+                list(
+                    FinancialRecord.all_objects.filter(
+                        associated_trip_id__in=bill_trip_ids,
+                        record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                        is_deleted=False,
+                    ).exclude(category=lorry_hire_cat).select_related('voucher')
+                )
+                if bill_trip_ids
+                else []
             )
             newly_handed_off_ids = [r.pk for r in trip_accruals if r.superseded_by_bill_id != bill.pk]
             if newly_handed_off_ids:
@@ -330,30 +419,18 @@ class BillingService:
                     superseded_by_bill=bill
                 )
 
-            source_trip_vouchers = {r.voucher for r in trip_accruals if r.voucher_id}
-            voucher.source_vouchers.set(source_trip_vouchers)
-            if source_trip_vouchers:
-                bill_ref = bill.bill_number or f"Draft-{bill.pk}"
-                actor = bill.created_by.username if bill.created_by else 'System'
-                for tv in source_trip_vouchers:
-                    already_logged = any(
-                        ev.get('action') == 'handed_off_to_bill'
-                        and ev.get('bill_id') == bill.pk
-                        and ev.get('bill_voucher') == voucher.voucher_number
-                        for ev in (tv.audit_log or [])
-                    )
-                    if not already_logged:
-                        tv.audit_log = list(tv.audit_log or []) + [{
-                            'timestamp': get_local_iso_timestamp(),
-                            'action': 'handed_off_to_bill',
-                            'user': actor,
-                            'bill_id': bill.pk,
-                            'bill_number': bill_ref,
-                            'bill_voucher': voucher.voucher_number,
-                            'summary': f"Trips billed under Invoice {bill_ref} (Voucher {voucher.voucher_number})"
-                        }]
-                        tv.save(update_fields=['audit_log'])
-                    tv.update_totals()
+            if bill.party_id:
+                queue_party_refresh(bill.party_id)
+
+            bill_ref = bill.bill_number or f"Draft-{bill.pk}"
+            BillingService._handoff_source_vouchers(
+                voucher=voucher,
+                accruals=trip_accruals,
+                bill=bill,
+                inv_disp=bill_ref,
+                summary_template="Trips billed under Invoice {inv_disp} (Voucher {bill_voucher})",
+                set_vouchers=True,
+            )
 
             # Clean up any legacy direct-linked vendor records on customer bill
             FinancialRecord.objects.filter(
@@ -367,31 +444,41 @@ class BillingService:
                 for stale_cb in list(bill.creditor_bills.all()):
                     stale_cb.delete()
                 # Ensure vendor Lorry Hire accruals on these trips are not stuck superseded by customer bill
-                stale_vendor_accruals = FinancialRecord.all_objects.filter(
-                    associated_trip__in=bill.trips.all(),
-                    record_type=FinancialRecord.RECORD_TYPE_INVOICE,
-                    category=lorry_hire_cat,
-                    superseded_by_bill=bill,
-                )
-                if stale_vendor_accruals.exists():
-                    stale_vendor_accruals.update(superseded_by_bill=None)
-                for t in bill.trips.select_related('vehicle__vendor').all():
+                if bill_trip_ids:
+                    stale_vendor_accruals = FinancialRecord.all_objects.filter(
+                        associated_trip_id__in=bill_trip_ids,
+                        record_type=FinancialRecord.RECORD_TYPE_INVOICE,
+                        category=lorry_hire_cat,
+                        superseded_by_bill=bill,
+                    )
+                    if stale_vendor_accruals.exists():
+                        stale_vendor_accruals.update(superseded_by_bill=None)
+                for t in bill_trips_list:
                     if t.vehicle and t.vehicle.is_attached and t.vehicle.vendor and not t.is_creditor_billed:
                         TripFinancialService.sync_trip_accrual(t)
                 return
 
+            attached_candidates = [
+                trip for trip in bill_trips_list
+                if trip.vehicle and trip.vehicle.is_attached and trip.vehicle.vendor and trip.vendor_hire_amount > 0
+            ]
+            already_vendor_billed_ids = set()
+            if attached_candidates:
+                candidate_ids = [t.pk for t in attached_candidates]
+                already_vendor_billed_ids = set(
+                    BillTrip.objects.filter(trip_id__in=candidate_ids)
+                    .filter(
+                        Q(bill__party_id=F('trip__vehicle__vendor_id'))
+                        | Q(bill__category__name='Lorry Hire')
+                    )
+                    .exclude(bill__customer_bill=bill)
+                    .values_list('trip_id', flat=True)
+                )
+
             vendor_trips = defaultdict(list)
-            for trip in bill.trips.select_related('vehicle__vendor').all():
-                if (trip.vehicle and trip.vehicle.is_attached and 
-                    trip.vehicle.vendor and trip.vendor_hire_amount > 0):
-                    # Skip trips already covered by a separate/standalone vendor bill
-                    has_separate_vendor_bill = Bill.objects.filter(
-                        trips=trip
-                    ).filter(
-                        Q(party=trip.vehicle.vendor) | Q(category__name='Lorry Hire')
-                    ).exclude(customer_bill=bill).exists()
-                    if not has_separate_vendor_bill:
-                        vendor_trips[trip.vehicle.vendor].append(trip)
+            for trip in attached_candidates:
+                if trip.pk not in already_vendor_billed_ids:
+                    vendor_trips[trip.vehicle.vendor].append(trip)
 
             # Remove stale creditor bills if vendors were removed
             current_vendor_pks = [v.pk for v in vendor_trips.keys()]
@@ -399,11 +486,30 @@ class BillingService:
             for stale_cb in stale_creditor_bills:
                 stale_cb.delete()
 
+            cust_lr_by_trip = (
+                dict(bill.bill_trips.values_list('trip_id', 'lr_no'))
+                if vendor_trips
+                else {}
+            )
+            existing_creditor_bills_by_vendor = (
+                {
+                    cb.party_id: cb
+                    for cb in Bill.objects.filter(customer_bill=bill, party_id__in=current_vendor_pks)
+                }
+                if vendor_trips
+                else {}
+            )
+            cust_credit_notes = (
+                list(bill.adjustment_bills.filter(category__name='Credit Note'))
+                if vendor_trips
+                else []
+            )
+
             for vendor, trips_list in vendor_trips.items():
                 base_no = bill.bill_number or f"DRAFT-{bill.pk}"
                 creditor_bill_no = f"CR-{base_no}" if len(vendor_trips) == 1 else f"CR-{vendor.pk}-{base_no}"
 
-                creditor_bill = Bill.objects.filter(customer_bill=bill, party=vendor).first()
+                creditor_bill = existing_creditor_bills_by_vendor.get(vendor.pk)
                 if not creditor_bill:
                     creditor_bill = Bill(
                         customer_bill=bill,
@@ -445,31 +551,51 @@ class BillingService:
                             creditor_invoice_date=creditor_bill.creditor_invoice_date
                         )
 
-                # Sync BillTrip relationships for creditor bill
+                # Sync BillTrip relationships for creditor bill in bulk
                 creditor_bill._suppress_billtrip_sync = True
                 try:
-                    creditor_bill.bill_trips.exclude(trip__in=trips_list).delete()
+                    trip_ids_list = [t.pk for t in trips_list]
+                    existing_bts = {
+                        bt.trip_id: bt
+                        for bt in creditor_bill.bill_trips.all()
+                    }
+                    stale_bt_ids = [
+                        bt.pk for tid, bt in existing_bts.items() if tid not in set(trip_ids_list)
+                    ]
+                    if stale_bt_ids:
+                        BillTrip.objects.filter(pk__in=stale_bt_ids).delete()
+
+                    bts_to_create = []
+                    bts_to_update = []
                     for t in trips_list:
-                        cust_bt = bill.bill_trips.filter(trip=t).first()
-                        lr_no = cust_bt.lr_no if cust_bt else t.lr_no
-                        BillTrip.objects.update_or_create(
-                            bill=creditor_bill,
-                            trip=t,
-                            defaults={
-                                'lr_no': lr_no,
-                                'discount': Decimal('0'),
-                            }
-                        )
+                        lr_no = cust_lr_by_trip.get(t.pk) or t.lr_no
+                        existing_bt = existing_bts.get(t.pk)
+                        if existing_bt:
+                            if existing_bt.lr_no != lr_no or existing_bt.discount != Decimal('0'):
+                                existing_bt.lr_no = lr_no
+                                existing_bt.discount = Decimal('0')
+                                bts_to_update.append(existing_bt)
+                        else:
+                            bts_to_create.append(BillTrip(
+                                bill=creditor_bill,
+                                trip=t,
+                                lr_no=lr_no,
+                                discount=Decimal('0'),
+                            ))
+                    if bts_to_create:
+                        BillTrip.objects.bulk_create(bts_to_create)
+                    if bts_to_update:
+                        BillTrip.objects.bulk_update(bts_to_update, ['lr_no', 'discount'])
                 finally:
                     del creditor_bill._suppress_billtrip_sync
 
-                # Recalculate creditor bill caches
-                BillingService.update_bill_financial_caches(creditor_bill)
+                # Recalculate creditor bill caches (customer trip caches do not depend on creditor bills)
+                BillingService.update_bill_financial_caches(creditor_bill, update_trips=False)
 
                 # Hand off vendor Lorry Hire trip accruals specifically to this creditor_bill
                 vendor_accruals = list(
                     FinancialRecord.all_objects.filter(
-                        associated_trip__in=trips_list,
+                        associated_trip_id__in=trip_ids_list,
                         record_type=FinancialRecord.RECORD_TYPE_INVOICE,
                         party=vendor,
                         category=lorry_hire_cat,
@@ -481,10 +607,15 @@ class BillingService:
                     FinancialRecord.all_objects.filter(pk__in=vendor_handoff_ids).update(
                         superseded_by_bill=creditor_bill
                     )
+                queue_party_refresh(vendor.pk)
+
                 vendor_source_vouchers = {r.voucher for r in vendor_accruals if r.voucher_id}
                 if vendor_source_vouchers:
                     voucher.source_vouchers.add(*vendor_source_vouchers)
-                    for tv in vendor_source_vouchers:
+                    # Only recompute totals for vouchers not already recomputed in customer hand-off
+                    already_recomputed = {r.voucher_id for r in trip_accruals if r.voucher_id}
+                    remaining_vouchers = [tv for tv in vendor_source_vouchers if tv.pk not in already_recomputed]
+                    for tv in remaining_vouchers:
                         tv.update_totals()
 
                 # Create or update consolidated financial record for vendor
@@ -505,7 +636,7 @@ class BillingService:
                 )
 
                 # Mirror any customer credit notes against this bill as debit notes on creditor_bill
-                for cust_cn in bill.adjustment_bills.filter(category__name='Credit Note'):
+                for cust_cn in cust_credit_notes:
                     cust_cn.sync_to_ledger()
 
     @staticmethod
@@ -559,10 +690,15 @@ class BillingService:
             del bill._updating_financial_caches
         
         if update_trips:
-            bill_pool_cache = {}
-            for trip in bill.trips.select_related('vehicle', 'party', 'route').all():
-                TripFinancialService.update_trip_financial_caches(
-                    trip, bill_pool_cache=bill_pool_cache
+            trips_list = list(bill.trips.select_related('vehicle', 'party', 'route').all())
+            if trips_list:
+                trip_bill_map = (
+                    {t.pk: bill for t in trips_list}
+                    if not bill.is_creditor_bill
+                    else None
+                )
+                TripFinancialService.bulk_update_trip_financial_caches(
+                    trips_list, trip_bill_map=trip_bill_map, bill_pool_cache={}
                 )
 
     @staticmethod

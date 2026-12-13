@@ -22,6 +22,8 @@ def recalculate_on_trip_update(sender, instance, created, **kwargs):
     Trigger recalculation if date was changed (affecting sequence).
     """
     if created:
+        if getattr(instance, '_defer_trip_number_recalc', False):
+            return
         if instance.vehicle and Trip.objects.filter(vehicle=instance.vehicle, date__gt=instance.date).exists():
             Trip.recalculate_vehicle_trip_numbers(instance.vehicle)
         return

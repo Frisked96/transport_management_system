@@ -58,11 +58,11 @@ def update_original_bill_on_adjustment_delete(sender, instance, **kwargs):
 
 
 @receiver(post_save, sender=Trip)
-def update_bill_on_trip_change(sender, instance, **kwargs):
+def update_bill_on_trip_change(sender, instance, created=False, **kwargs):
     """
     When a trip is updated, ensure any associated bills are synchronized.
     """
-    if getattr(instance, '_updating_financial_caches', False) or getattr(instance, '_updating_from_vendor_bill', False):
+    if created or getattr(instance, '_updating_financial_caches', False) or getattr(instance, '_updating_from_vendor_bill', False):
         return
 
     # Only sync bills if the trip is actually billed to customer or vendor

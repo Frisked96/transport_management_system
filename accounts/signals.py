@@ -1,9 +1,48 @@
+import threading
+from contextlib import contextmanager
 from django.db.models.signals import pre_save, post_save, post_delete
 from django.dispatch import receiver
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.admin.models import LogEntry, ADDITION, CHANGE, DELETION
 from transport_mgmt.utils import format_local_datetime
 from .middleware import get_current_user
+
+
+_activity_state = threading.local()
+
+
+def _get_activity_state():
+    state = getattr(_activity_state, 'data', None)
+    if state is None:
+        state = {'depth': 0, 'entries': []}
+        _activity_state.data = state
+    return state
+
+
+@contextmanager
+def deferred_activity_logging():
+    """
+    Buffer `LogEntry` writes across bulk operations and insert them with a single
+    `LogEntry.objects.bulk_create(...)` on clean exit.
+    """
+    state = _get_activity_state()
+    state['depth'] += 1
+    try:
+        yield
+    except BaseException:
+        state['depth'] -= 1
+        if state['depth'] <= 0:
+            state['depth'] = 0
+            state['entries'].clear()
+        raise
+    else:
+        state['depth'] -= 1
+        if state['depth'] <= 0:
+            state['depth'] = 0
+            entries = list(state['entries'])
+            state['entries'].clear()
+            if entries:
+                LogEntry.objects.bulk_create(entries)
 
 # List of apps to track for activity
 TRACKED_APPS = {'trips', 'fleet', 'ledger', 'drivers', 'documents', 'accounts', 'auth'}
@@ -62,6 +101,9 @@ def snapshot_instance_before_save(sender, instance, **kwargs):
     update_fields = kwargs.get('update_fields')
     if update_fields is not None and set(update_fields).issubset(IGNORED_FIELDS):
         instance._activity_old_snapshot = {}
+        return
+
+    if not instance.pk or instance._state.adding:
         return
 
     try:
@@ -165,7 +207,7 @@ def log_action(sender, instance, action_flag, **kwargs):
         except Exception:
             object_repr = f"{sender._meta.verbose_name} #{getattr(instance, 'pk', '')}"
 
-        LogEntry.objects.create(
+        entry = LogEntry(
             user_id=user.pk,
             content_type_id=content_type.pk,
             object_id=str(instance.pk),
@@ -173,6 +215,11 @@ def log_action(sender, instance, action_flag, **kwargs):
             action_flag=action_flag,
             change_message=change_message
         )
+        state = getattr(_activity_state, 'data', None)
+        if state and state['depth'] > 0:
+            state['entries'].append(entry)
+        else:
+            entry.save()
     except Exception as e:
         import logging
         logger = logging.getLogger(__name__)
