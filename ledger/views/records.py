@@ -1058,6 +1058,18 @@ class FinancialRecordUpdateView(LoginRequiredMixin, PermissionRequiredMixin, Fin
     form_class = FinancialRecordForm
     template_name = 'ledger/financialrecord_form.html'
     permission_required = 'ledger.change_financialrecord'
+
+    def dispatch(self, request, *args, **kwargs):
+        if not request.user.is_authenticated or not self.has_permission():
+            return super().dispatch(request, *args, **kwargs)
+        obj = self.get_object()
+        if obj.associated_toll_recharge_id:
+            messages.warning(
+                request,
+                'Toll recharge entries must be edited from the Toll Ledger / Reconciliation module so wallet and bank balances stay synchronized.'
+            )
+            return redirect('toll-recharge-update', pk=obj.associated_toll_recharge_id)
+        return super().dispatch(request, *args, **kwargs)
     
     def get_initial(self):
         initial = super().get_initial()
@@ -1369,6 +1381,18 @@ class FinancialRecordDeleteView(LoginRequiredMixin, PermissionRequiredMixin, Del
     template_name = 'ledger/financialrecord_confirm_delete.html'
     permission_required = 'ledger.delete_financialrecord'
     success_url = reverse_lazy('financialrecord-list')
+
+    def dispatch(self, request, *args, **kwargs):
+        if not request.user.is_authenticated or not self.has_permission():
+            return super().dispatch(request, *args, **kwargs)
+        obj = self.get_object()
+        if obj.associated_toll_recharge_id:
+            messages.warning(
+                request,
+                'Toll recharge entries cannot be deleted here. Delete or unlink them from the Toll Ledger so wallet and bank balances stay synchronized.'
+            )
+            return redirect('toll-ledger')
+        return super().dispatch(request, *args, **kwargs)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)

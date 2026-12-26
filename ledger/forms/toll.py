@@ -1,7 +1,9 @@
 """
 Forms for Toll Account, Recharge, and Toll Entry management.
 """
+from decimal import Decimal
 from django import forms
+from django.db.models import Q
 from ledger.models import TollAccount, TollRecharge, TollEntry, CompanyAccount
 from fleet.models import Vehicle
 from trips.models import Trip
@@ -15,7 +17,7 @@ class TollAccountForm(forms.ModelForm):
         queryset=CompanyAccount.objects.all().order_by('name'),
         required=False,
         label="Fund Initial Balance from Bank?",
-        help_text="Optional: If selected, an initial top-up entry is recorded from this company bank account."
+        help_text="Optional: If selected, an initial top-up entry is recorded from this company bank account (starting wallet baseline stays ₹0.00)."
     )
 
     class Meta:
@@ -34,7 +36,11 @@ class TollAccountForm(forms.ModelForm):
         }
 
     def __init__(self, *args, **kwargs):
+        self._user = kwargs.pop('user', None)
         super().__init__(*args, **kwargs)
+        if self.instance and self.instance.pk:
+            self.fields.pop('deduct_from_company_account', None)
+
         for name, field in self.fields.items():
             if not isinstance(field.widget, forms.CheckboxInput):
                 field.widget.attrs.update({
@@ -46,21 +52,29 @@ class TollAccountForm(forms.ModelForm):
                 })
 
     def save(self, commit=True):
-        instance = super().save(commit=commit)
+        is_new = self.instance.pk is None
         company_acc = self.cleaned_data.get('deduct_from_company_account')
-        if commit and company_acc and instance.opening_balance > 0:
-            existing = TollRecharge.objects.filter(toll_account=instance, description__icontains='Initial starting balance').first()
-            if not existing:
-                recharge = TollRecharge.objects.create(
-                    toll_account=instance,
-                    company_account=company_acc,
-                    date=instance.opening_balance_date,
-                    amount=instance.opening_balance,
-                    payment_mode=TollRecharge.MODE_BANK_TRANSFER,
-                    reference_number='SETUP-OPENING-BAL',
-                    description=f"Initial starting balance for {instance.name}"
-                )
-                recharge.sync_financial_record()
+        funded_amount = self.cleaned_data.get('opening_balance') or Decimal('0.00')
+
+        if is_new and company_acc and funded_amount > Decimal('0.00'):
+            # Option A: Keep opening_balance at 0.00 and record the initial funds solely as a TollRecharge
+            self.instance.opening_balance = Decimal('0.00')
+            self.instance.current_balance_cached = Decimal('0.00')
+
+        instance = super().save(commit=commit)
+
+        if commit and is_new and company_acc and funded_amount > Decimal('0.00'):
+            recharge = TollRecharge.objects.create(
+                toll_account=instance,
+                company_account=company_acc,
+                date=instance.opening_balance_date,
+                amount=funded_amount,
+                payment_mode=TollRecharge.MODE_BANK_TRANSFER,
+                reference_number='SETUP-OPENING-BAL',
+                description=f"Initial starting balance for {instance.name}",
+                created_by=self._user,
+            )
+            recharge.refresh_from_db()
         return instance
 
 
@@ -129,7 +143,7 @@ class TollEntryForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.fields['toll_account'].queryset = TollAccount.objects.all().order_by('-is_default', 'name')
         self.fields['vehicle'].queryset = Vehicle.objects.all().order_by('registration_plate')
-        self.fields['associated_trip'].queryset = Trip.objects.all().order_by('-date')[:50]
+        self.fields['vehicle'].required = False
         self.fields['associated_trip'].required = False
 
         if not self.initial.get('toll_account') and not self.data.get('toll_account'):
@@ -137,9 +151,25 @@ class TollEntryForm(forms.ModelForm):
             if default_acc:
                 self.fields['toll_account'].initial = default_acc
 
-        vehicle = self.initial.get('vehicle')
-        if vehicle:
-            self.fields['associated_trip'].queryset = Trip.objects.filter(vehicle=vehicle).order_by('-date')[:30]
+        # Determine active vehicle from POST data, existing instance, or initial kwargs
+        active_vehicle_id = None
+        if self.is_bound:
+            raw_v = self.data.get('vehicle')
+            if raw_v and str(raw_v).isdigit():
+                active_vehicle_id = int(raw_v)
+        elif self.instance and self.instance.pk and self.instance.vehicle_id:
+            active_vehicle_id = self.instance.vehicle_id
+        elif self.initial.get('vehicle'):
+            init_v = self.initial.get('vehicle')
+            active_vehicle_id = init_v.pk if hasattr(init_v, 'pk') else init_v
+
+        trip_qs = Trip.objects.select_related('vehicle', 'party').order_by('-date', '-id')
+        if active_vehicle_id:
+            trip_q = Q(vehicle_id=active_vehicle_id)
+            if self.instance and self.instance.pk and self.instance.associated_trip_id:
+                trip_q |= Q(pk=self.instance.associated_trip_id)
+            trip_qs = trip_qs.filter(trip_q)
+        self.fields['associated_trip'].queryset = trip_qs
 
         for name, field in self.fields.items():
             if field.widget.__class__.__name__ == 'ClearableFileInput':

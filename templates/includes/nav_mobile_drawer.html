@@ -134,7 +134,7 @@
                     <i class="fa-solid fa-building-columns mr-3 w-5 text-center text-slate-500"></i>Company Accounts
                 </a>
                 {% endif %}
-                {% if user.is_superuser or perms.ledger.view_tollaccount or perms.ledger.can_view_financial_records %}
+                {% if user.is_superuser or perms.ledger.view_tollaccount %}
                 <a class="flex items-center px-3 py-3 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-700 hover:text-white transition-colors" href="{% url 'toll-ledger' %}">
                     <i class="fa-solid fa-road mr-3 w-5 text-center text-slate-500"></i>Toll Ledger
                 </a>

@@ -35,9 +35,12 @@ def calculate_trips_toll_map(trips_iterable):
 
     result_map = {t.id: Decimal('0.00') for t in trips_list}
 
-    # If trips already have associated_trip tolls regardless of ownership, map those
+    # If trips already have associated_trip tolls regardless of ownership, map those (excluding platform fees)
     trip_ids = [t.id for t in trips_list]
-    explicit_tolls = TollEntry.objects.filter(associated_trip_id__in=trip_ids).values('associated_trip_id', 'amount')
+    explicit_tolls = TollEntry.objects.filter(
+        associated_trip_id__in=trip_ids,
+        entry_type=TollEntry.ENTRY_TYPE_TOLL,
+    ).values('associated_trip_id', 'amount')
     for et in explicit_tolls:
         tid = et['associated_trip_id']
         if tid in result_map:
@@ -50,53 +53,72 @@ def calculate_trips_toll_map(trips_iterable):
 
     vehicle_ids = list(set(t.vehicle_id for t in owned_trips))
 
-    # Pre-fetch all trips for these vehicles to accurately determine next_trip boundary
+    # Pre-fetch all trips for these vehicles to accurately determine prev & next trip boundaries
     all_veh_trips = list(
         Trip.objects.filter(vehicle_id__in=vehicle_ids)
         .order_by('vehicle_id', 'date', 'id')
         .values('id', 'vehicle_id', 'date')
     )
 
+    prev_trip_date_map = {}
     next_trip_date_map = {}
-    for i in range(len(all_veh_trips)):
-        curr = all_veh_trips[i]
+    for i, curr in enumerate(all_veh_trips):
+        prev_date = None
+        if i > 0 and all_veh_trips[i - 1]['vehicle_id'] == curr['vehicle_id']:
+            prev_date = all_veh_trips[i - 1]['date']
+        prev_trip_date_map[curr['id']] = prev_date
+
         nxt_date = None
         if i + 1 < len(all_veh_trips) and all_veh_trips[i + 1]['vehicle_id'] == curr['vehicle_id']:
             nxt_date = all_veh_trips[i + 1]['date']
         next_trip_date_map[curr['id']] = nxt_date
 
-    # Pre-fetch all TollEntry records for these vehicles from earliest trip date
+    # Pre-fetch all unlinked TollEntry crossings for these vehicles from earliest trip date
     earliest_date = min(t.date for t in owned_trips)
     tolls = list(
-        TollEntry.objects.filter(vehicle_id__in=vehicle_ids, date__gte=earliest_date)
-        .values('id', 'vehicle_id', 'date', 'amount', 'associated_trip_id')
+        TollEntry.objects.filter(
+            vehicle_id__in=vehicle_ids,
+            date__gte=earliest_date,
+            associated_trip_id__isnull=True,
+            entry_type=TollEntry.ENTRY_TYPE_TOLL,
+        ).values('id', 'vehicle_id', 'date', 'amount')
     )
 
     tolls_by_veh = defaultdict(list)
     for te in tolls:
         tolls_by_veh[te['vehicle_id']].append(te)
 
-    # In-memory window mapping
+    # In-memory disjoint window mapping (matches Trip.get_toll_entries exactly)
     for t in owned_trips:
+        prev_d = prev_trip_date_map.get(t.id)
         nxt_d = next_trip_date_map.get(t.id)
+        has_prev_same_day = (prev_d == t.date)
         veh_tolls = tolls_by_veh.get(t.vehicle_id, [])
         window_total = Decimal('0.00')
 
-        for te in veh_tolls:
-            # Skip explicit tolls already accounted for
-            if te['associated_trip_id']:
-                continue
+        if has_prev_same_day and nxt_d == t.date:
+            # Middle trip in a same-day sequence has no window tolls
+            continue
 
+        for te in veh_tolls:
             te_date = te['date']
-            if nxt_d and nxt_d > t.date:
-                if t.date <= te_date < nxt_d:
-                    window_total += te['amount']
-            elif nxt_d and nxt_d == t.date:
-                if te_date == t.date:
-                    window_total += te['amount']
-            elif not nxt_d:
-                if te_date >= t.date:
-                    window_total += te['amount']
+            if has_prev_same_day:
+                if nxt_d:
+                    if t.date < te_date < nxt_d:
+                        window_total += te['amount']
+                else:
+                    if te_date > t.date:
+                        window_total += te['amount']
+            else:
+                if nxt_d and nxt_d > t.date:
+                    if t.date <= te_date < nxt_d:
+                        window_total += te['amount']
+                elif nxt_d and nxt_d == t.date:
+                    if te_date == t.date:
+                        window_total += te['amount']
+                elif not nxt_d:
+                    if te_date >= t.date:
+                        window_total += te['amount']
 
         result_map[t.id] += window_total
 

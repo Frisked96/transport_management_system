@@ -15,7 +15,7 @@ from datetime import datetime
 import json
 from django.http import JsonResponse, HttpResponse
 
-from ledger.models import FinancialRecord, Party, CompanyAccount, TripAllocation, TransactionCategory, Bill, BillTrip
+from ledger.models import FinancialRecord, Party, CompanyAccount, TripAllocation, TransactionCategory, Bill, BillTrip, TollAccount
 from ledger.forms import CompanyAccountForm
 from trips.models import Trip
 from ledger.views.base import BaseLedgerPermissionMixin
@@ -171,8 +171,12 @@ def global_resync(request):
     trips = Trip.objects.filter(bills__isnull=True)
     for trip in trips:
         trip.update_financial_caches()
+
+    # 5. Toll Accounts
+    for toll_acc in TollAccount.objects.all():
+        toll_acc.refresh_balance()
         
-    messages.success(request, "All balances (Parties, Accounts, Drivers, Bills, and Trips) have been successfully resynced.")
+    messages.success(request, "All balances (Parties, Accounts, Toll Wallets, Drivers, Bills, and Trips) have been successfully resynced.")
     
     # Redirect to referer if available, else financial summary
     referer = request.META.get('HTTP_REFERER')

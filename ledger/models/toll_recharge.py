@@ -117,13 +117,16 @@ class TollRecharge(models.Model):
 
     def sync_financial_record(self):
         """
-        Creates or updates a FinancialRecord with category 'Toll Recharge' (Expense).
+        Creates or updates a FinancialRecord with category 'Toll Recharge' (Expense)
+        and keeps its parent FinancialVoucher synchronized.
         If company_account is assigned, links to that CompanyAccount.
         If company_account is None (unallocated), links with account=None so that all
         real-world debits/credits are fully captured in the financial reports and general
         ledger even before a specific firm is allocated.
         """
         from ledger.models import FinancialRecord, TransactionCategory
+        from ledger.services import VoucherService
+        from .voucher import FinancialVoucher
 
         category, _ = TransactionCategory.objects.get_or_create(
             name='Toll Recharge',
@@ -133,53 +136,101 @@ class TollRecharge(models.Model):
             }
         )
 
-        record = FinancialRecord.objects.filter(associated_toll_recharge=self).first()
+        # Check all_objects so soft-deleted records are never silently duplicated
+        record = (
+            FinancialRecord.all_objects
+            .select_related('voucher', 'account', 'category')
+            .filter(associated_toll_recharge=self)
+            .order_by('is_deleted', '-id')
+            .first()
+        )
         desc = f"Toll top-up: {self.toll_account.name}"
         if self.reference_number:
             desc += f" (Ref: {self.reference_number})"
         if self.description:
             desc += f" - {self.description}"
 
+        new_doc = self.receipt_document if self.receipt_document else None
+        user = getattr(self, '_current_user', None) or self.created_by
+
         if record:
-            updated = False
-            if record.account != self.company_account:
+            if record.is_deleted:
+                record.restore(user=user, reason=f"Restored via Toll Recharge #{self.pk} sync")
+
+            field_diffs = {}
+            old_acc_name = record.account.name if record.account else 'Unallocated'
+            new_acc_name = self.company_account.name if self.company_account else 'Unallocated'
+            if record.account_id != self.company_account_id:
+                field_diffs['account'] = (old_acc_name, new_acc_name)
                 record.account = self.company_account
-                updated = True
             if record.amount != self.amount:
+                field_diffs['amount'] = (record.amount, self.amount)
                 record.amount = self.amount
-                updated = True
             if record.date != self.date:
+                field_diffs['date'] = (str(record.date), str(self.date))
                 record.date = self.date
-                updated = True
             if record.description != desc:
+                field_diffs['description'] = (record.description, desc)
                 record.description = desc
-                updated = True
-            if record.category != category:
+            if record.category_id != category.pk:
                 record.category = category
-                updated = True
-            if self.receipt_document and record.document_ref != self.receipt_document:
-                record.document_ref = self.receipt_document
-                updated = True
-            if updated:
+            old_doc_name = record.document_ref.name if record.document_ref else None
+            new_doc_name = new_doc.name if new_doc else None
+            if old_doc_name != new_doc_name:
+                record.document_ref = new_doc
+
+            needs_voucher = not record.voucher_id
+            if field_diffs or record.category_id != category.pk or old_doc_name != new_doc_name or needs_voucher:
+                if field_diffs:
+                    record.verification_status = FinancialVoucher.STATUS_PENDING
+                    record.verified_by = None
+                    record.verified_at = None
                 record.save()
+
+            if record.voucher:
+                voucher = record.voucher
+                v_updated = False
+                if voucher.account_id != self.company_account_id:
+                    voucher.account = self.company_account
+                    v_updated = True
+                if voucher.date != self.date:
+                    voucher.date = self.date
+                    v_updated = True
+                if voucher.description != desc:
+                    voucher.description = desc
+                    v_updated = True
+                v_doc_name = voucher.document_ref.name if voucher.document_ref else None
+                if v_doc_name != new_doc_name:
+                    voucher.document_ref = new_doc
+                    v_updated = True
+
+                if field_diffs:
+                    VoucherService.record_alteration(
+                        voucher,
+                        user,
+                        field_diffs,
+                        notes=f"Synced from Toll Recharge #{self.pk}",
+                    )
+                elif v_updated:
+                    voucher.update_totals(save=False)
+                    voucher.save()
         else:
-            from .voucher import FinancialVoucher
             v_num = FinancialVoucher.generate_voucher_number()
             v = FinancialVoucher.objects.create(
                 voucher_number=v_num,
                 date=self.date,
                 voucher_type=FinancialVoucher.VOUCHER_TYPE_TOLL_RECHARGE,
                 account=self.company_account,
-                created_by=self.created_by,
+                created_by=user,
                 verification_status=FinancialVoucher.STATUS_PENDING,
                 total_payment_amount=self.amount,
                 total_settled_amount=self.amount,
                 description=desc,
-                document_ref=self.receipt_document if self.receipt_document else None,
+                document_ref=new_doc,
                 audit_log=[{
                     'timestamp': get_local_iso_timestamp(),
                     'action': 'created',
-                    'user': self.created_by.username if self.created_by else 'System',
+                    'user': user.username if user else 'System',
                     'details': {
                         'voucher_type': FinancialVoucher.VOUCHER_TYPE_TOLL_RECHARGE,
                         'reference': v_num,
@@ -193,9 +244,9 @@ class TollRecharge(models.Model):
                 amount=self.amount,
                 date=self.date,
                 associated_toll_recharge=self,
-                recorded_by=self.created_by,
+                recorded_by=user,
                 voucher=v,
                 verification_status=FinancialVoucher.STATUS_PENDING,
                 description=desc,
-                document_ref=self.receipt_document if self.receipt_document else None
+                document_ref=new_doc,
             )

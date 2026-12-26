@@ -199,15 +199,21 @@ class TollImportAndReconciliationTests(TestCase):
         self.assertEqual(fin_record.account, self.company1)
         self.assertEqual(fin_record.amount, Decimal('50000.00'))
 
-        # Now unlink
-        unlink_response = self.client.get(reverse('toll-recharge-unlink', kwargs={'pk': recharge.pk}))
-        self.assertRedirects(unlink_response, reverse('toll-reconcile'))
+        # GET to unlink must be rejected (CSRF protection)
+        get_unlink_response = self.client.get(reverse('toll-recharge-unlink', kwargs={'pk': recharge.pk}))
+        self.assertEqual(get_unlink_response.status_code, 405)
+
+        # Now unlink via POST
+        unlink_response = self.client.post(reverse('toll-recharge-unlink', kwargs={'pk': recharge.pk}))
+        self.assertRedirects(unlink_response, f"{reverse('toll-reconcile')}?tab=reconciled")
 
         recharge.refresh_from_db()
         self.assertIsNone(recharge.company_account)
-        # FinancialRecord preserved with account=None
+        # FinancialRecord and FinancialVoucher preserved with account=None
         fin_record.refresh_from_db()
         self.assertIsNone(fin_record.account)
+        self.assertIsNotNone(fin_record.voucher)
+        self.assertIsNone(fin_record.voucher.account)
 
     def test_financial_summary_includes_unallocated_toll_recharges(self):
         """Financial summary report view accounts for unallocated toll recharges as real cash outflow."""
@@ -400,4 +406,96 @@ class TollImportAndReconciliationTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Unallocated')
         self.assertContains(response, 'Reconcile')
+
+    def test_import_boss_summary_without_truck_column_creates_vouchers_and_platform_fees(self):
+        """
+        Boss summary without 'Truck Number' column must not read TransactionId as plate,
+        must create FinancialVouchers + entry_numbers on FinancialRecords, and tag platform fees.
+        """
+        from ledger.models import FinancialVoucher
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        # 6-column Boss Summary (no 'Truck Number')
+        ws.append(['Transaction Time', 'Nature (C/D)', 'Amount', 'From/To', 'Description', 'TransactionId'])
+        ws.append(['02-04-2026 09:30:00', 'Credit', '₹25,000.00', 'UPI', 'TopUp', 'BOSS-NO-TRK-1'])
+        ws.append(['02-04-2026 10:00:00', 'Debit', '350.00', 'Wallet', f'GPS Recovery {self.vehicle1.registration_plate}', 'BOSS-FEE-1'])
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+
+        summary = import_fasttag_statement(buf, toll_account=self.toll_account_livquik, user=self.user)
+        self.assertEqual(summary.errors, [])
+        self.assertEqual(summary.recharges_created, 1)
+        self.assertEqual(summary.platform_fees_created, 1)
+
+        recharge = TollRecharge.objects.get(reference_number='BOSS-NO-TRK-1')
+        self.assertEqual(recharge.amount, Decimal('25000.00'))
+        self.assertEqual(recharge.date, date(2026, 4, 2))
+        fin_rec = FinancialRecord.objects.get(associated_toll_recharge=recharge)
+        self.assertIsNotNone(fin_rec.entry_number)
+        self.assertIsNotNone(fin_rec.voucher)
+        self.assertEqual(fin_rec.voucher.voucher_type, FinancialVoucher.VOUCHER_TYPE_TOLL_RECHARGE)
+        self.assertEqual(fin_rec.verification_status, FinancialVoucher.STATUS_PENDING)
+
+        fee = TollEntry.objects.get(transaction_reference='BOSS-FEE-1')
+        self.assertEqual(fee.entry_type, TollEntry.ENTRY_TYPE_PLATFORM_FEE)
+        self.assertEqual(fee.vehicle, self.vehicle1)
+
+    def test_resolve_toll_account_prioritizes_vendor_over_default_blackbuck(self):
+        """Auto-detection matches Vendor column (AXIS/LIVQUIK) even when default BlackBuck wallet exists."""
+        TollAccount.objects.create(name='BlackBuck', provider='BlackBuck', is_default=True)
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(['Transaction Time', 'Nature (C/D)', 'Amount', 'Description',
+                   'Truck Number', 'Transaction ID', 'Opening Balance', 'Closing Balance', 'Vendor'])
+        ws.append(['21 Oct 26 07:05 AM', 'Debit', '₹1,250.00', 'FasTag Toll Payment at Khed',
+                   'CG04PJ8276', 'TXN-AXIS-PRIO', 5000.0, 3750.0, 'AXIS'])
+        # Invalid date row should warn & skip rather than silently defaulting to today
+        ws.append(['NOT-A-DATE', 'Debit', '100.00', 'FasTag Toll Payment at BadDate',
+                   'CG04PJ8276', 'TXN-BAD-DATE', 3750.0, 3650.0, 'AXIS'])
+        # Row without Transaction ID should deduplicate via composite fingerprint
+        ws.append(['21 Oct 26 08:15 AM', 'Debit', '200.00', 'FasTag Toll Payment at NoRef',
+                   'CG04PJ8276', '', 3650.0, 3450.0, 'AXIS'])
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+
+        summary = import_fasttag_statement(buf, toll_account=None, user=self.user)
+        self.assertEqual(summary.toll_entries_created, 2)
+        self.assertEqual(summary.skipped_invalid_rows, 1)
+        self.assertFalse(TollEntry.objects.filter(transaction_reference='TXN-BAD-DATE').exists())
+
+        entry = TollEntry.objects.get(transaction_reference='TXN-AXIS-PRIO')
+        self.assertEqual(entry.toll_account, self.toll_account_axis)
+        self.assertEqual(entry.amount, Decimal('1250.00'))
+
+        # Re-importing skips even the blank-reference row
+        buf.seek(0)
+        summary2 = import_fasttag_statement(buf, toll_account=None, user=self.user)
+        self.assertEqual(summary2.toll_entries_created, 0)
+        self.assertEqual(summary2.duplicate_entries_skipped, 2)
+
+    def test_toll_operator_cannot_import_boss_summary_without_recharge_perm(self):
+        """User with add_tollentry but without add_tollrecharge is blocked from importing Boss Summary."""
+        operator = User.objects.create_user(username='op_no_recharge', password='password123')
+        operator.user_permissions.add(Permission.objects.get(codename='view_tollaccount'))
+        operator.user_permissions.add(Permission.objects.get(codename='add_tollentry'))
+        self.client.force_login(operator)
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(['Transaction Time', 'Nature (C/D)', 'Amount', 'From/To', 'Description', 'TransactionId'])
+        ws.append(['2 Apr 26 04:49 AM', 'Credit', 70000, 'Net Banking', 'TopUp', 'BOSS-PERM-BLOCK'])
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        uploaded = SimpleUploadedFile('boss.xlsx', buf.read(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        resp = self.client.post(reverse('toll-statement-import'), {'file': uploaded})
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(TollRecharge.objects.filter(reference_number='BOSS-PERM-BLOCK').exists())
 

@@ -191,6 +191,9 @@
             </table>
         </div>
     </div>
+    {% if page_obj and page_obj.paginator.num_pages > 1 %}
+    {% include 'includes/pagination.html' %}
+    {% endif %}
     {% else %}
     <div class="bg-white border border-slate-200 rounded-xl p-12 text-center shadow-sm">
         <div class="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center text-3xl mx-auto mb-4">
@@ -250,9 +253,12 @@
                             {{ r.description|default:"-" }}
                         </td>
                         <td class="px-4 py-3 text-center">
-                            <a href="{% url 'toll-recharge-unlink' r.pk %}" onclick="return confirm('Unlink this recharge from {{ r.company_account.name }}? The company bank expense record will be removed and this recharge will return to unallocated status.');" class="text-xs font-bold text-amber-600 hover:text-amber-800 hover:underline inline-flex items-center gap-1">
-                                <i class="fa-solid fa-arrow-rotate-left text-[10px]"></i> Unlink Firm
-                            </a>
+                            <form method="post" action="{% url 'toll-recharge-unlink' r.pk %}" class="inline" onsubmit="return confirm('Unlink this recharge from {{ r.company_account.name|escapejs }}? The company bank expense will revert to unallocated status.');">
+                                {% csrf_token %}
+                                <button type="submit" class="text-xs font-bold text-amber-600 hover:text-amber-800 hover:underline inline-flex items-center gap-1 cursor-pointer">
+                                    <i class="fa-solid fa-arrow-rotate-left text-[10px]"></i> Unlink Firm
+                                </button>
+                            </form>
                         </td>
                     </tr>
                     {% endfor %}
@@ -260,6 +266,9 @@
             </table>
         </div>
     </div>
+    {% if page_obj and page_obj.paginator.num_pages > 1 %}
+    {% include 'includes/pagination.html' %}
+    {% endif %}
     {% else %}
     <div class="bg-white border border-slate-200 rounded-xl p-12 text-center shadow-sm">
         <p class="text-sm text-slate-500">No reconciled recharges recorded yet.</p>

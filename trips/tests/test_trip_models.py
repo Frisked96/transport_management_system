@@ -514,6 +514,76 @@ class TripTollIntegrationTests(TestCase):
         self.assertContains(response, 'Ref. Number')
         self.assertContains(response, voucher_num)
 
+    def test_same_day_multiple_trips_and_explicit_link_and_platform_fee(self):
+        """
+        Same-day trips partition unlinked tolls without double-counting,
+        explicit associated_trip overrides exclude the entry from other windows,
+        and BlackBuck platform fees are excluded from trip toll expenses.
+        """
+        from trips.services.toll_service import calculate_trips_toll_map
+
+        # Create two trips on the same future date (2026-10-20) and one on 2026-10-22
+        d_same = timezone.datetime(2026, 10, 20).date()
+        d_next = timezone.datetime(2026, 10, 22).date()
+        trip_a = Trip.objects.create(
+            vehicle=self.vehicle, party=self.party, date=d_same,
+            revenue_type=Trip.REVENUE_FIXED, rate_per_ton=Decimal('10000.00'),
+        )
+        trip_b = Trip.objects.create(
+            vehicle=self.vehicle, party=self.party, date=d_same,
+            revenue_type=Trip.REVENUE_FIXED, rate_per_ton=Decimal('10000.00'),
+        )
+        trip_c = Trip.objects.create(
+            vehicle=self.vehicle, party=self.party, date=d_next,
+            revenue_type=Trip.REVENUE_FIXED, rate_per_ton=Decimal('10000.00'),
+        )
+
+        # Unlinked toll on 2026-10-20 -> only trip_a
+        toll_same = TollEntry.objects.create(
+            toll_account=self.toll_account, vehicle=self.vehicle, date=d_same,
+            amount=Decimal('500.00'), toll_plaza='Same Day Plaza',
+        )
+        # Unlinked toll on 2026-10-21 -> only trip_b (last trip on 10-20 before 10-22)
+        toll_between = TollEntry.objects.create(
+            toll_account=self.toll_account, vehicle=self.vehicle,
+            date=timezone.datetime(2026, 10, 21).date(),
+            amount=Decimal('300.00'), toll_plaza='Next Day Plaza',
+        )
+        # Toll on 2026-10-20 explicitly assigned to trip_c -> excluded from trip_a/trip_b
+        toll_explicit = TollEntry.objects.create(
+            toll_account=self.toll_account, vehicle=self.vehicle, date=d_same,
+            amount=Decimal('250.00'), toll_plaza='Override Plaza',
+            associated_trip=trip_c,
+        )
+        # Platform fee on 2026-10-20 -> excluded from trip toll calculations
+        TollEntry.objects.create(
+            toll_account=self.toll_account, vehicle=self.vehicle, date=d_same,
+            amount=Decimal('999.00'), toll_plaza='BlackBuck: GPS Fee',
+            entry_type=TollEntry.ENTRY_TYPE_PLATFORM_FEE,
+        )
+
+        self.assertEqual(list(trip_a.get_toll_entries()), [toll_same])
+        self.assertEqual(list(trip_b.get_toll_entries()), [toll_between])
+        self.assertEqual(list(trip_c.get_toll_entries()), [toll_explicit])
+
+        toll_map = calculate_trips_toll_map([trip_a, trip_b, trip_c])
+        self.assertEqual(toll_map[trip_a.id], Decimal('500.00'))
+        self.assertEqual(toll_map[trip_b.id], Decimal('300.00'))
+        self.assertEqual(toll_map[trip_c.id], Decimal('250.00'))
+
+        # Attached vehicle trips do not pick up unlinked window tolls in Trip.get_toll_entries
+        veh_attached = Vehicle.objects.create(registration_plate='MH 12 AT 9999', ownership=Vehicle.OWNERSHIP_ATTACHED)
+        trip_att = Trip.objects.create(
+            vehicle=veh_attached, party=self.party, date=d_same,
+            revenue_type=Trip.REVENUE_FIXED, rate_per_ton=Decimal('10000.00'),
+        )
+        TollEntry.objects.create(
+            toll_account=self.toll_account, vehicle=veh_attached, date=d_same,
+            amount=Decimal('400.00'), toll_plaza='Attached Unlinked',
+        )
+        self.assertEqual(list(trip_att.get_toll_entries()), [])
+        self.assertEqual(calculate_trips_toll_map([trip_att])[trip_att.id], Decimal('0.00'))
+
     def test_trip_detail_view_shows_payment_reference_in_ledger(self):
         """Trip detail payment ledger section should show voucher / ref numbers for transactions."""
         pay_cat = TransactionCategory.objects.create(name='Trip Advance', type=TransactionCategory.TYPE_INCOME)

@@ -56,12 +56,17 @@ class TollAccount(models.Model):
         return f"{self.name}{provider_str}"
 
     def save(self, *args, **kwargs):
-        # If this account is marked default, unset default on other accounts
-        if self.is_default:
-            TollAccount.objects.exclude(pk=self.pk).filter(is_default=True).update(is_default=False)
-        
-        is_new = self.pk is None
-        super().save(*args, **kwargs)
+        with transaction.atomic():
+            # If this account is marked default, unset default on other accounts
+            if self.is_default:
+                TollAccount.objects.exclude(pk=self.pk).filter(is_default=True).update(is_default=False)
+            elif not TollAccount.objects.exclude(pk=self.pk).filter(is_default=True).exists():
+                # Ensure at least one default exists when this is the sole account
+                if not TollAccount.objects.exclude(pk=self.pk).exists():
+                    self.is_default = True
+
+            is_new = self.pk is None
+            super().save(*args, **kwargs)
 
         if is_new:
             self.refresh_balance()

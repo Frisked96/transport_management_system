@@ -31,7 +31,7 @@
                 <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">Toll Wallet Account *</label>
                 <select name="toll_account" id="id_toll_account" class="rounded-md border-slate-300 text-sm py-2 px-3 bg-white focus:ring-emerald-500 focus:border-emerald-500 font-bold text-slate-800">
                     {% for acc in accounts %}
-                    <option value="{{ acc.pk }}" {% if acc.pk == default_account.pk %}selected{% endif %}>
+                    <option value="{{ acc.pk }}" {% if acc.pk == selected_account_id %}selected{% endif %}>
                         {{ acc.name }} (Bal: ₹{{ acc.current_balance_cached|indian_comma }})
                     </option>
                     {% endfor %}
@@ -99,6 +99,8 @@
     {% endfor %}
 </template>
 
+{{ submitted_rows|default:""|json_script:"submitted-bulk-rows" }}
+
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const container = document.getElementById('rows-container');
@@ -106,6 +108,11 @@ document.addEventListener('DOMContentLoaded', function() {
     const defaultDateInput = document.getElementById('bulk_default_date');
     const batchTotalEl = document.getElementById('batch-total');
     const vehicleOptionsHtml = document.getElementById('vehicle-options-template').innerHTML;
+    let submittedRows = [];
+    try {
+        const parsed = JSON.parse(document.getElementById('submitted-bulk-rows').textContent || '[]');
+        if (Array.isArray(parsed)) submittedRows = parsed;
+    } catch (e) {}
 
     function recalculateTotal() {
         const amounts = document.querySelectorAll('input[name="amount[]"]');
@@ -117,14 +124,15 @@ document.addEventListener('DOMContentLoaded', function() {
         batchTotalEl.textContent = '₹' + sum.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
     }
 
-    function createRow(index) {
-        const dateVal = defaultDateInput.value;
+    function createRow(index, initial) {
+        const data = initial || {};
+        const dateVal = data.date !== undefined ? data.date : defaultDateInput.value;
         const tr = document.createElement('tr');
         tr.className = 'hover:bg-slate-50 transition-colors row-item';
         tr.innerHTML = `
             <td class="px-3 py-2 text-center text-slate-400 font-bold row-num">${index}</td>
             <td class="px-2 py-2">
-                <input type="date" name="date[]" value="${dateVal}" required class="w-full px-2 py-1.5 border border-slate-300 rounded text-xs focus:ring-emerald-500 focus:border-emerald-500 bg-white">
+                <input type="date" name="date[]" required class="w-full px-2 py-1.5 border border-slate-300 rounded text-xs focus:ring-emerald-500 focus:border-emerald-500 bg-white">
             </td>
             <td class="px-2 py-2">
                 <input type="time" name="time[]" class="w-full px-2 py-1.5 border border-slate-300 rounded text-xs focus:ring-emerald-500 focus:border-emerald-500 bg-white">
@@ -153,6 +161,14 @@ document.addEventListener('DOMContentLoaded', function() {
             </td>
         `;
 
+        tr.querySelector('input[name="date[]"]').value = dateVal;
+        if (data.time) tr.querySelector('input[name="time[]"]').value = data.time;
+        if (data.vehicle_id) tr.querySelector('select[name="vehicle[]"]').value = data.vehicle_id;
+        if (data.amount) tr.querySelector('input[name="amount[]"]').value = data.amount;
+        if (data.toll_plaza) tr.querySelector('input[name="toll_plaza[]"]').value = data.toll_plaza;
+        if (data.reference) tr.querySelector('input[name="reference[]"]').value = data.reference;
+        if (data.description) tr.querySelector('input[name="description[]"]').value = data.description;
+
         tr.querySelector('.amount-input').addEventListener('input', recalculateTotal);
         tr.querySelector('.remove-btn').addEventListener('click', function() {
             if (document.querySelectorAll('.row-item').length > 1) {
@@ -171,9 +187,15 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    // Add initial 5 rows
-    for (let i = 1; i <= 5; i++) {
-        container.appendChild(createRow(i));
+    if (submittedRows.length > 0) {
+        submittedRows.forEach((row, idx) => {
+            container.appendChild(createRow(idx + 1, row));
+        });
+        recalculateTotal();
+    } else {
+        for (let i = 1; i <= 5; i++) {
+            container.appendChild(createRow(i));
+        }
     }
 
     addBtn.addEventListener('click', function() {

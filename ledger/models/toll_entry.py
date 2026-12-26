@@ -30,6 +30,13 @@ class TollEntry(models.Model):
     Individual toll charge incurred by a vehicle.
     Deducted strictly from the Toll Account balance, not from any Company Account.
     """
+    ENTRY_TYPE_TOLL = 'Toll'
+    ENTRY_TYPE_PLATFORM_FEE = 'Platform Fee'
+    ENTRY_TYPE_CHOICES = [
+        (ENTRY_TYPE_TOLL, 'Toll Crossing'),
+        (ENTRY_TYPE_PLATFORM_FEE, 'Platform / Service Fee'),
+    ]
+
     toll_account = models.ForeignKey(
         TollAccount,
         on_delete=models.CASCADE,
@@ -55,6 +62,13 @@ class TollEntry(models.Model):
         max_length=200,
         blank=True,
         verbose_name='Toll Plaza / Location'
+    )
+    entry_type = models.CharField(
+        max_length=20,
+        choices=ENTRY_TYPE_CHOICES,
+        default=ENTRY_TYPE_TOLL,
+        db_index=True,
+        verbose_name='Entry Type'
     )
     associated_trip = models.ForeignKey(
         'trips.Trip',

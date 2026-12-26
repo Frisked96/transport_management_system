@@ -827,29 +827,62 @@ class Trip(models.Model):
             models.Q(date__gt=self.date) | models.Q(date=self.date, id__gt=self.id)
         ).order_by('date', 'id').first()
 
-    def get_toll_entries(self, next_trip=_UNSET):
+    def get_toll_entries(self, next_trip=_UNSET, prev_trip=_UNSET):
         """
         Returns TollEntry records incurred during this trip's operational window.
         A trip begins on trip.date and runs until the next trip for this vehicle starts.
-        Also includes any toll entries explicitly associated with this trip.
+        - Only Owned fleet vehicles receive window-based toll attribution.
+        - Same-day multiple trips partition unlinked tolls deterministically without double-counting
+          (the first trip on a given date owns that date's unlinked tolls; subsequent same-day
+          trips own strictly subsequent days up to the next trip date).
+        - Platform / service fees are excluded from trip toll expenses.
+        - Tolls explicitly associated with another trip are excluded from the window.
         """
+        from fleet.models import Vehicle
         from ledger.models import TollEntry
 
-        if not self.vehicle_id:
-            return self.toll_entries.all().select_related('toll_account')
+        explicit_q = models.Q(associated_trip=self, entry_type=TollEntry.ENTRY_TYPE_TOLL)
+
+        if not self.vehicle_id or getattr(self.vehicle, 'ownership', None) != Vehicle.OWNERSHIP_OWNED:
+            return TollEntry.objects.filter(explicit_q).select_related('toll_account').order_by('date', 'time', 'created_at')
 
         if next_trip is _UNSET:
             next_trip = self.get_next_trip()
-        if next_trip:
-            if next_trip.date > self.date:
-                window_q = models.Q(vehicle_id=self.vehicle_id, date__gte=self.date, date__lt=next_trip.date)
-            else:
-                window_q = models.Q(vehicle_id=self.vehicle_id, date=self.date)
+
+        if prev_trip is _UNSET:
+            has_prev_same_day = Trip.objects.filter(
+                vehicle_id=self.vehicle_id,
+                date=self.date,
+                id__lt=self.id,
+            ).exists()
         else:
-            window_q = models.Q(vehicle_id=self.vehicle_id, date__gte=self.date)
+            has_prev_same_day = bool(prev_trip and prev_trip.date == self.date)
+
+        base_window_q = models.Q(
+            vehicle_id=self.vehicle_id,
+            associated_trip__isnull=True,
+            entry_type=TollEntry.ENTRY_TYPE_TOLL,
+        )
+
+        if has_prev_same_day:
+            if next_trip and next_trip.date == self.date:
+                # Middle trip in a same-day sequence: only explicit associated_trip tolls
+                return TollEntry.objects.filter(explicit_q).select_related('toll_account').order_by('date', 'time', 'created_at')
+            elif next_trip:
+                window_q = base_window_q & models.Q(date__gt=self.date, date__lt=next_trip.date)
+            else:
+                window_q = base_window_q & models.Q(date__gt=self.date)
+        else:
+            if next_trip:
+                if next_trip.date > self.date:
+                    window_q = base_window_q & models.Q(date__gte=self.date, date__lt=next_trip.date)
+                else:
+                    window_q = base_window_q & models.Q(date=self.date)
+            else:
+                window_q = base_window_q & models.Q(date__gte=self.date)
 
         return TollEntry.objects.filter(
-            window_q | models.Q(associated_trip=self)
+            window_q | explicit_q
         ).distinct().select_related('toll_account').order_by('date', 'time', 'created_at')
 
     @property

@@ -12,10 +12,10 @@ from dataclasses import dataclass, field
 
 import openpyxl
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
-from ledger.models import TollAccount, TollRecharge, TollEntry, FinancialRecord, TransactionCategory
-from fleet.models import Vehicle
+from ledger.models import TollAccount, TollRecharge, TollEntry
 
 
 # ---------------------------------------------------------------------------
@@ -30,10 +30,13 @@ class ImportSummary:
     platform_fees_created: int = 0
     duplicate_entries_skipped: int = 0
     duplicate_recharges_skipped: int = 0
+    skipped_invalid_rows: int = 0
+    skipped_blank_vehicle_rows: int = 0
     unmatched_vehicles: list = field(default_factory=list)
     total_debit_amount: Decimal = Decimal('0.00')
     total_credit_amount: Decimal = Decimal('0.00')
     errors: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
     file_type: str = ''  # 'bank_statement' or 'boss_summary'
     detected_vendor: str = ''
 
@@ -80,7 +83,8 @@ def normalize_plate(raw_plate):
 def parse_timestamp(raw_value):
     """
     Parse a transaction timestamp from the XLSX file.
-    Handles both string format ('21 Oct 26 07:09 AM') and native datetime objects.
+    Handles both string formats ('21 Oct 26 07:09 AM', 'DD-MM-YYYY', etc.)
+    and native datetime/date objects.
     Returns a (date, time) tuple. Time may be None for date-only formats.
     """
     if isinstance(raw_value, datetime):
@@ -91,19 +95,75 @@ def parse_timestamp(raw_value):
         return (None, None)
     raw_str = str(raw_value).strip()
     # Formats that include time
-    for fmt in ('%d %b %y %I:%M %p', '%d %b %Y %I:%M %p'):
+    for fmt in (
+        '%d %b %y %I:%M %p',
+        '%d %b %Y %I:%M %p',
+        '%d-%b-%y %I:%M %p',
+        '%d-%b-%Y %I:%M %p',
+        '%d-%b-%Y %H:%M:%S',
+        '%d-%b-%Y %H:%M',
+        '%d/%m/%Y %H:%M:%S',
+        '%d/%m/%Y %H:%M',
+        '%d/%m/%Y %I:%M %p',
+        '%d-%m-%Y %H:%M:%S',
+        '%d-%m-%Y %H:%M',
+        '%d-%m-%Y %I:%M %p',
+        '%Y-%m-%d %H:%M:%S',
+        '%Y-%m-%d %H:%M',
+    ):
         try:
             dt = datetime.strptime(raw_str, fmt)
             return (dt.date(), dt.time())
         except ValueError:
             continue
     # Date-only formats
-    for fmt in ('%Y-%m-%d', '%d/%m/%Y'):
+    for fmt in (
+        '%Y-%m-%d',
+        '%d/%m/%Y',
+        '%d-%m-%Y',
+        '%d %b %Y',
+        '%d %b %y',
+        '%d-%b-%Y',
+        '%d-%b-%y',
+    ):
         try:
             return (datetime.strptime(raw_str, fmt).date(), None)
         except ValueError:
             continue
     return (None, None)
+
+
+def _get_cell(cells, col_map, col_name, default_idx=None):
+    """Safely extract a cell value by header column name without IndexError."""
+    idx = col_map.get(col_name, default_idx)
+    if idx is None or idx < 0 or idx >= len(cells):
+        return None
+    return cells[idx]
+
+
+def _parse_amount(raw_value):
+    """Parse formatted currency/number strings (e.g. '₹1,250.00') into Decimal or None."""
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, Decimal):
+        return raw_value
+    cleaned = re.sub(r'[₹,\s]|\b(?:rs\.?|inr)', '', str(raw_value), flags=re.IGNORECASE).strip()
+    if not cleaned:
+        return None
+    try:
+        return Decimal(cleaned)
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _parse_nature(raw_nature):
+    """Normalize Nature (C/D) values into 'debit', 'credit', or ''."""
+    val = str(raw_nature or '').strip().lower()
+    if val in ('debit', 'dr', 'd'):
+        return 'debit'
+    if val in ('credit', 'cr', 'c'):
+        return 'credit'
+    return ''
 
 
 def extract_toll_plaza(description, vendor=''):
@@ -152,6 +212,7 @@ def build_vehicle_lookup():
     -> Vehicle instance for the entire fleet.
     Registration plates take precedence over chassis numbers in case of collision.
     """
+    from fleet.models import Vehicle
     lookup = {}
     # First pass: map chassis numbers (for new/temporary vehicles before plate assignment)
     for v in Vehicle.objects.exclude(chassis_number__isnull=True).exclude(chassis_number=''):
@@ -171,142 +232,122 @@ def build_vehicle_lookup():
 def resolve_toll_account(vendor_hint, fallback_account=None):
     """
     Try to find a TollAccount matching the vendor hint string.
-    If fallback_account is specified, it takes priority.
-    If a master 'BlackBuck' account exists and is default, preference is given to BlackBuck.
-    Otherwise, matches vendor or falls back to default account.
+    Priority:
+      1. Explicit fallback_account selected by the user.
+      2. Wallet matching vendor_hint (AXIS / IDFC / LIVQUIK / BlackBuck).
+      3. Default master 'BlackBuck' wallet if present, then is_default=True, then first wallet.
     """
     if fallback_account:
         return fallback_account
 
-    # If BlackBuck is configured as the default master wallet
+    if vendor_hint:
+        hint_upper = vendor_hint.strip().upper()
+        for vendor_key, names in VENDOR_TO_ACCOUNT.items():
+            upper_names = [n.upper() for n in names]
+            if hint_upper in upper_names or hint_upper == vendor_key:
+                q = Q()
+                for candidate in set([vendor_key] + names):
+                    q |= Q(name__iexact=candidate) | Q(provider__icontains=candidate)
+                account = TollAccount.objects.filter(q).order_by('-is_default', 'id').first()
+                if account:
+                    return account
+
+    # Fallback: master BlackBuck wallet if default, then system default, then first
     blackbuck = TollAccount.objects.filter(name__iexact='BlackBuck', is_default=True).first()
     if blackbuck:
         return blackbuck
 
-    if vendor_hint:
-        hint_upper = vendor_hint.strip().upper()
-        for vendor_key, names in VENDOR_TO_ACCOUNT.items():
-            if hint_upper in [n.upper() for n in names] or hint_upper == vendor_key:
-                account = TollAccount.objects.filter(
-                    name__iexact=vendor_key
-                ).first() or TollAccount.objects.filter(
-                    provider__icontains=vendor_key
-                ).first()
-                if account:
-                    return account
-
     return TollAccount.objects.filter(is_default=True).first() or TollAccount.objects.first()
 
 
+def _load_existing_entry_dedup(account):
+    """Return (existing_refs, existing_fingerprints) for a TollAccount's TollEntry records."""
+    rows = TollEntry.objects.filter(toll_account=account).values_list(
+        'transaction_reference', 'date', 'time', 'amount', 'vehicle_id', 'toll_plaza'
+    )
+    refs = set()
+    fps = set()
+    for ref, dt, tm, amt, veh_id, plaza in rows:
+        if ref:
+            refs.add(ref)
+        else:
+            fps.add((dt, tm, amt, veh_id, plaza or ''))
+    return refs, fps
+
+
+def _load_existing_recharge_dedup(account):
+    """Return (existing_refs, existing_fingerprints) for a TollAccount's TollRecharge records."""
+    rows = TollRecharge.objects.filter(toll_account=account).values_list(
+        'reference_number', 'date', 'time', 'amount', 'payment_mode', 'description'
+    )
+    refs = set()
+    fps = set()
+    for ref, dt, tm, amt, mode, desc in rows:
+        if ref:
+            refs.add(ref)
+        else:
+            fps.add((dt, tm, amt, mode or '', desc or ''))
+    return refs, fps
+
+
 # ---------------------------------------------------------------------------
-# Main import functions
+# Internal sheet processors (single-pass workbook handling)
 # ---------------------------------------------------------------------------
 
-def import_bank_statement(file_obj, toll_account=None, auto_link_trips=True, user=None):
-    """
-    Import a bank FASTag statement (AXIS / IDFC / LIVQUIK).
-    Processes DEBIT rows as TollEntry records.
-    Credit rows in bank statements are internal auto-sweeps and are SKIPPED
-    (real credits come from the Boss summary).
-
-    Args:
-        file_obj: An uploaded file object (InMemoryUploadedFile or file path).
-        toll_account: Optional TollAccount to use. If None, auto-detected from Vendor column.
-        auto_link_trips: If True, attempt to link toll entries to active trips.
-        user: The User performing the import.
-
-    Returns:
-        ImportSummary with results.
-    """
+def _import_bank_sheet(sheet, header_row_idx, header_cells, toll_account=None, auto_link_trips=True, user=None):
+    """Process an already-opened bank statement sheet into TollEntry records."""
     summary = ImportSummary(file_type='bank_statement')
-
-    try:
-        wb = openpyxl.load_workbook(file_obj, data_only=True)
-    except Exception as e:
-        summary.errors.append(f"Failed to open file: {e}")
-        return summary
-
-    sheet = wb.active
-    header_row_idx, header_cells, file_type = find_header_row(sheet)
-
-    if not header_row_idx or file_type != 'bank_statement':
-        summary.errors.append(
-            "Could not detect a valid bank statement header. "
-            "Expected columns: Transaction Time, Nature (C/D), Amount, Description, "
-            "Truck Number, Transaction ID, Vendor."
-        )
-        wb.close()
-        return summary
-
-    # Build column index map
     col_map = {name: idx for idx, name in enumerate(header_cells) if name}
-
-    # Build vehicle lookup
     vehicle_lookup = build_vehicle_lookup()
-
-    # Collect existing transaction references for dedup
-    existing_entry_refs = set()
-    if toll_account:
-        existing_entry_refs = set(
-            TollEntry.objects.filter(toll_account=toll_account)
-            .exclude(transaction_reference='')
-            .values_list('transaction_reference', flat=True)
-        )
 
     entries_to_create = []
     detected_vendor = ''
-    account_refs_cache = {}  # vendor -> (TollAccount, existing_refs set)
+    account_dedup_cache = {}  # account_key -> (TollAccount, refs_set, fp_set)
 
-    for row in sheet.iter_rows(min_row=header_row_idx + 1, values_only=True):
+    for row_num, row in enumerate(sheet.iter_rows(min_row=header_row_idx + 1, values_only=True), start=header_row_idx + 1):
         cells = list(row)
-        if not cells or all(c is None for c in cells):
+        if not cells or all(c is None or str(c).strip() == '' for c in cells):
             continue
 
-        nature = str(cells[col_map.get('Nature (C/D)', 1)] or '').strip()
-        if nature != 'Debit':
+        nature = _parse_nature(_get_cell(cells, col_map, 'Nature (C/D)', 1))
+        if nature != 'debit':
             continue
 
-        raw_amount = cells[col_map.get('Amount', 2)]
-        raw_date = cells[col_map.get('Transaction Time', 0)]
-        description = str(cells[col_map.get('Description', 3)] or '')
-        truck_number = str(cells[col_map.get('Truck Number', 4)] or '').strip()
-        txn_id = str(cells[col_map.get('Transaction ID', 5)] or '').strip()
-        vendor = str(cells[col_map.get('Vendor', 8)] or '').strip()
+        raw_amount = _get_cell(cells, col_map, 'Amount', 2)
+        raw_date = _get_cell(cells, col_map, 'Transaction Time', 0)
+        description = str(_get_cell(cells, col_map, 'Description', 3) or '')
+        truck_number = str(_get_cell(cells, col_map, 'Truck Number', 4) or '').strip()
+        txn_id = str(_get_cell(cells, col_map, 'Transaction ID', 5) or '').strip()
+        vendor = str(_get_cell(cells, col_map, 'Vendor', 8) or '').strip()
 
         if not detected_vendor and vendor:
             detected_vendor = vendor
             summary.detected_vendor = vendor
 
         # Resolve toll account for this vendor
-        if toll_account:
-            target_account = toll_account
-        else:
-            if vendor not in account_refs_cache:
-                resolved = resolve_toll_account(vendor)
-                refs = set(
-                    TollEntry.objects.filter(toll_account=resolved)
-                    .exclude(transaction_reference='')
-                    .values_list('transaction_reference', flat=True)
-                )
-                account_refs_cache[vendor] = (resolved, refs)
-            target_account, existing_entry_refs = account_refs_cache[vendor]
+        cache_key = ('explicit', toll_account.pk) if toll_account else ('vendor', vendor.upper())
+        if cache_key not in account_dedup_cache:
+            resolved = resolve_toll_account(vendor, fallback_account=toll_account)
+            if not resolved:
+                summary.errors.append("No Toll Account found. Please create one first.")
+                return summary
+            refs, fps = _load_existing_entry_dedup(resolved)
+            account_dedup_cache[cache_key] = (resolved, refs, fps)
+
+        target_account, existing_entry_refs, existing_entry_fps = account_dedup_cache[cache_key]
 
         # Parse amount
-        try:
-            amount = Decimal(str(raw_amount))
-            if amount <= 0:
-                continue
-        except (InvalidOperation, TypeError, ValueError):
+        amount = _parse_amount(raw_amount)
+        if amount is None or amount <= Decimal('0.00'):
+            summary.skipped_invalid_rows += 1
+            summary.warnings.append(f"Row {row_num}: skipped invalid or non-positive amount '{raw_amount}'.")
             continue
 
         # Parse date and time
         entry_date, entry_time = parse_timestamp(raw_date)
         if not entry_date:
-            entry_date = timezone.now().date()
-
-        # Dedup check
-        if txn_id and txn_id in existing_entry_refs:
-            summary.duplicate_entries_skipped += 1
+            summary.skipped_invalid_rows += 1
+            summary.warnings.append(f"Row {row_num}: skipped unparseable date '{raw_date}'.")
             continue
 
         # Vehicle lookup
@@ -316,10 +357,22 @@ def import_bank_statement(file_obj, toll_account=None, auto_link_trips=True, use
             summary.unmatched_vehicles.append(truck_number)
             continue
         if not vehicle:
+            summary.skipped_blank_vehicle_rows += 1
             continue
 
         # Extract toll plaza
         toll_plaza = extract_toll_plaza(description, vendor)
+
+        # Dedup check (by Transaction ID when present, else composite fingerprint)
+        if txn_id:
+            if txn_id in existing_entry_refs:
+                summary.duplicate_entries_skipped += 1
+                continue
+        else:
+            fp = (entry_date, entry_time, amount, vehicle.pk, toll_plaza or '')
+            if fp in existing_entry_fps:
+                summary.duplicate_entries_skipped += 1
+                continue
 
         base_desc = f"Imported from {vendor} statement" if vendor else "Imported from FASTag statement"
         if norm_plate != normalize_plate(vehicle.registration_plate):
@@ -334,6 +387,7 @@ def import_bank_statement(file_obj, toll_account=None, auto_link_trips=True, use
             time=entry_time,
             amount=amount,
             toll_plaza=toll_plaza,
+            entry_type=TollEntry.ENTRY_TYPE_TOLL,
             transaction_reference=txn_id,
             description=entry_desc,
             created_by=user,
@@ -341,17 +395,16 @@ def import_bank_statement(file_obj, toll_account=None, auto_link_trips=True, use
 
         if txn_id:
             existing_entry_refs.add(txn_id)
+        else:
+            existing_entry_fps.add((entry_date, entry_time, amount, vehicle.pk, toll_plaza or ''))
 
         summary.total_debit_amount += amount
-
-    wb.close()
 
     # Batch create in atomic transaction
     if entries_to_create:
         with transaction.atomic():
             TollEntry.objects.bulk_create(entries_to_create)
 
-            # Refresh balances of affected accounts
             affected_accounts = set(e.toll_account_id for e in entries_to_create)
             for acc_id in affected_accounts:
                 try:
@@ -360,106 +413,70 @@ def import_bank_statement(file_obj, toll_account=None, auto_link_trips=True, use
                     pass
 
     summary.toll_entries_created = len(entries_to_create)
-    # Deduplicate unmatched vehicles list
     summary.unmatched_vehicles = list(set(summary.unmatched_vehicles))
     return summary
 
 
-def import_boss_summary(file_obj, toll_account=None, user=None):
-    """
-    Import the Boss Account Summary for recharge credits and BlackBuck platform fees.
-    - CREDIT rows are imported as TollRecharge records with company_account=None (unallocated).
-    - DEBIT rows with Description != 'FasTag Recharge' (GPS recovery, sensor orders, tag orders, repair fees)
-      are automatically imported as TollEntry platform fee deductions to keep the wallet balance accurate.
-    - DEBIT rows with Description == 'FasTag Recharge' are internal tag sweeps and are SKIPPED
-      (actual vehicle toll plaza entries come from individual bank statements).
-
-    Args:
-        file_obj: An uploaded file object.
-        toll_account: Optional TollAccount. If None, uses the default account.
-        user: The User performing the import.
-
-    Returns:
-        ImportSummary with results.
-    """
+def _import_boss_sheet(sheet, header_row_idx, header_cells, toll_account=None, user=None, allow_recharges=True):
+    """Process an already-opened Boss Account Summary sheet into recharges and platform fees."""
     summary = ImportSummary(file_type='boss_summary')
-
-    try:
-        wb = openpyxl.load_workbook(file_obj, data_only=True)
-    except Exception as e:
-        summary.errors.append(f"Failed to open file: {e}")
-        return summary
-
-    sheet = wb.active
-    header_row_idx, header_cells, file_type = find_header_row(sheet)
-
-    if not header_row_idx or file_type != 'boss_summary':
-        summary.errors.append(
-            "Could not detect a valid Boss Account Summary header. "
-            "Expected columns: Transaction Time, Nature (C/D), Amount, From/To, "
-            "Description, TransactionId."
-        )
-        wb.close()
-        return summary
-
-    # Build column index map
     col_map = {name: idx for idx, name in enumerate(header_cells) if name}
 
-    # Resolve target toll account (defaults to BlackBuck if present, or system default)
-    target_account = toll_account or TollAccount.objects.filter(name__iexact='BlackBuck').first() or TollAccount.objects.filter(is_default=True).first() or TollAccount.objects.first()
+    target_account = (
+        toll_account
+        or TollAccount.objects.filter(name__iexact='BlackBuck').first()
+        or TollAccount.objects.filter(is_default=True).first()
+        or TollAccount.objects.first()
+    )
     if not target_account:
         summary.errors.append("No Toll Account found. Please create one first.")
-        wb.close()
         return summary
 
-    # Existing recharge and entry refs for dedup
-    existing_recharge_refs = set(
-        TollRecharge.objects.filter(toll_account=target_account)
-        .exclude(reference_number='')
-        .values_list('reference_number', flat=True)
-    )
-    existing_entry_refs = set(
-        TollEntry.objects.filter(toll_account=target_account)
-        .exclude(transaction_reference='')
-        .values_list('transaction_reference', flat=True)
-    )
+    existing_recharge_refs, existing_recharge_fps = _load_existing_recharge_dedup(target_account)
+    existing_entry_refs, existing_entry_fps = _load_existing_entry_dedup(target_account)
 
     vehicle_lookup = build_vehicle_lookup()
     recharges_to_create = []
     platform_fees_to_create = []
 
-    for row in sheet.iter_rows(min_row=header_row_idx + 1, values_only=True):
+    for row_num, row in enumerate(sheet.iter_rows(min_row=header_row_idx + 1, values_only=True), start=header_row_idx + 1):
         cells = list(row)
-        if not cells or all(c is None for c in cells):
+        if not cells or all(c is None or str(c).strip() == '' for c in cells):
             continue
 
-        nature = str(cells[col_map.get('Nature (C/D)', 1)] or '').strip()
-        raw_amount = cells[col_map.get('Amount', 2)]
-        raw_date = cells[col_map.get('Transaction Time', 0)]
-        from_to = str(cells[col_map.get('From/To', 3)] or '').strip()
-        description = str(cells[col_map.get('Description', 4)] or '').strip()
-        truck_col = str(cells[col_map.get('Truck Number', 5)] or '').strip()
-        txn_id = str(cells[col_map.get('TransactionId', 6)] or '').strip()
+        nature = _parse_nature(_get_cell(cells, col_map, 'Nature (C/D)', 1))
+        if nature not in ('credit', 'debit'):
+            continue
+
+        raw_amount = _get_cell(cells, col_map, 'Amount', 2)
+        raw_date = _get_cell(cells, col_map, 'Transaction Time', 0)
+        from_to = str(_get_cell(cells, col_map, 'From/To', 3) or '').strip()
+        description = str(_get_cell(cells, col_map, 'Description', 4) or '').strip()
+        # Truck Number is optional in Boss Summary — never fall back to TransactionId column!
+        truck_col = str(_get_cell(cells, col_map, 'Truck Number') or '').strip()
+        txn_id = str(_get_cell(cells, col_map, 'TransactionId') or '').strip()
 
         # Parse amount
-        try:
-            amount = Decimal(str(raw_amount))
-            if amount <= 0:
-                continue
-        except (InvalidOperation, TypeError, ValueError):
+        amount = _parse_amount(raw_amount)
+        if amount is None or amount <= Decimal('0.00'):
+            summary.skipped_invalid_rows += 1
+            summary.warnings.append(f"Row {row_num}: skipped invalid or non-positive amount '{raw_amount}'.")
             continue
 
         # Parse date and time
         entry_date, entry_time = parse_timestamp(raw_date)
         if not entry_date:
-            entry_date = timezone.now().date()
+            summary.skipped_invalid_rows += 1
+            summary.warnings.append(f"Row {row_num}: skipped unparseable date '{raw_date}'.")
+            continue
 
         # --- 1. CREDITS (Top-ups) ---
-        if nature == 'Credit':
-            # Dedup check
-            if txn_id and txn_id in existing_recharge_refs:
-                summary.duplicate_recharges_skipped += 1
-                continue
+        if nature == 'credit':
+            if not allow_recharges:
+                summary.errors.append(
+                    "Permission denied: You need permission to add Toll Recharges to import a Boss Account Summary."
+                )
+                return summary
 
             # Map payment mode from From/To column
             payment_mode = TollRecharge.MODE_OTHER
@@ -473,6 +490,18 @@ def import_boss_summary(file_obj, toll_account=None, user=None):
             elif 'neft' in from_to_lower or 'rtgs' in from_to_lower or 'bank transfer' in from_to_lower:
                 payment_mode = TollRecharge.MODE_BANK_TRANSFER
 
+            recharge_desc = f"Imported from Boss Summary ({from_to}: {description})" if from_to else f"Imported: {description}"
+
+            if txn_id:
+                if txn_id in existing_recharge_refs:
+                    summary.duplicate_recharges_skipped += 1
+                    continue
+            else:
+                fp = (entry_date, entry_time, amount, payment_mode, recharge_desc)
+                if fp in existing_recharge_fps:
+                    summary.duplicate_recharges_skipped += 1
+                    continue
+
             recharges_to_create.append(TollRecharge(
                 toll_account=target_account,
                 company_account=None,  # Unallocated - to be reconciled later
@@ -481,24 +510,21 @@ def import_boss_summary(file_obj, toll_account=None, user=None):
                 amount=amount,
                 payment_mode=payment_mode,
                 reference_number=txn_id,
-                description=f"Imported from Boss Summary ({from_to}: {description})" if from_to else f"Imported: {description}",
+                description=recharge_desc,
                 created_by=user,
             ))
 
             if txn_id:
                 existing_recharge_refs.add(txn_id)
+            else:
+                existing_recharge_fps.add((entry_date, entry_time, amount, payment_mode, recharge_desc))
 
             summary.total_credit_amount += amount
 
         # --- 2. DEBITS (Platform & Service Fees) ---
-        elif nature == 'Debit':
+        elif nature == 'debit':
             # Skip internal FasTag card sweeps (toll plaza crossings come from bank files)
-            if description == 'FasTag Recharge':
-                continue
-
-            # Dedup check
-            if txn_id and txn_id in existing_entry_refs:
-                summary.duplicate_entries_skipped += 1
+            if description.strip().lower() == 'fastag recharge':
                 continue
 
             # Check if a vehicle is mentioned in truck column or in description
@@ -516,13 +542,27 @@ def import_boss_summary(file_obj, toll_account=None, user=None):
                             matched_vehicle = vehicle_lookup[norm_token]
                             break
 
+            plaza_label = f"BlackBuck: {description}"[:200]
+            veh_id = matched_vehicle.pk if matched_vehicle else None
+
+            if txn_id:
+                if txn_id in existing_entry_refs:
+                    summary.duplicate_entries_skipped += 1
+                    continue
+            else:
+                fp = (entry_date, entry_time, amount, veh_id, plaza_label)
+                if fp in existing_entry_fps:
+                    summary.duplicate_entries_skipped += 1
+                    continue
+
             platform_fees_to_create.append(TollEntry(
                 toll_account=target_account,
                 vehicle=matched_vehicle,
                 date=entry_date,
                 time=entry_time,
                 amount=amount,
-                toll_plaza=f"BlackBuck: {description}"[:200],
+                toll_plaza=plaza_label,
+                entry_type=TollEntry.ENTRY_TYPE_PLATFORM_FEE,
                 transaction_reference=txn_id,
                 description=f"BlackBuck Fee: {description} ({from_to})" if from_to else f"BlackBuck Fee: {description}",
                 created_by=user,
@@ -530,40 +570,22 @@ def import_boss_summary(file_obj, toll_account=None, user=None):
 
             if txn_id:
                 existing_entry_refs.add(txn_id)
+            else:
+                existing_entry_fps.add((entry_date, entry_time, amount, veh_id, plaza_label))
 
             summary.total_debit_amount += amount
 
-    wb.close()
-
-    # Batch create in atomic transaction
+    # Batch create in atomic transaction and guarantee FinancialVoucher + entry_number invariants
     with transaction.atomic():
         if recharges_to_create:
             created_recharges = TollRecharge.objects.bulk_create(recharges_to_create)
-            category, _ = TransactionCategory.objects.get_or_create(
-                name='Toll Recharge',
-                defaults={
-                    'type': TransactionCategory.TYPE_EXPENSE,
-                    'description': 'Lumpsum recharge for Toll / FASTag balance'
-                }
-            )
-            fin_records = [
-                FinancialRecord(
-                    account=r.company_account,
-                    category=category,
-                    record_type=FinancialRecord.RECORD_TYPE_TRANSACTION,
-                    amount=r.amount,
-                    date=r.date,
-                    associated_toll_recharge=r,
-                    recorded_by=user,
-                    description=f"Toll top-up: {r.toll_account.name}" + (f" (Ref: {r.reference_number})" if r.reference_number else "") + (f" - {r.description}" if r.description else ""),
-                )
-                for r in created_recharges
-            ]
-            if fin_records:
-                FinancialRecord.objects.bulk_create(fin_records)
+            for recharge in created_recharges:
+                recharge._current_user = user
+                recharge.sync_financial_record()
 
         if platform_fees_to_create:
             TollEntry.objects.bulk_create(platform_fees_to_create)
+
         if recharges_to_create or platform_fees_to_create:
             target_account.refresh_balance()
 
@@ -572,37 +594,117 @@ def import_boss_summary(file_obj, toll_account=None, user=None):
     return summary
 
 
-def import_fasttag_statement(file_obj, toll_account=None, auto_link_trips=True, user=None):
-    """
-    Smart import that auto-detects the file type and delegates accordingly.
+# ---------------------------------------------------------------------------
+# Public import functions
+# ---------------------------------------------------------------------------
 
-    Returns:
-        ImportSummary with results.
+def import_bank_statement(file_obj, toll_account=None, auto_link_trips=True, user=None):
     """
-    # First pass: detect file type
+    Import a bank FASTag statement (AXIS / IDFC / LIVQUIK).
+    Processes DEBIT rows as TollEntry records.
+    Credit rows in bank statements are internal auto-sweeps and are SKIPPED
+    (real credits come from the Boss summary).
+    """
+    summary = ImportSummary(file_type='bank_statement')
+    wb = None
     try:
         wb = openpyxl.load_workbook(file_obj, data_only=True)
+        sheet = wb.active
+        header_row_idx, header_cells, file_type = find_header_row(sheet)
+
+        if not header_row_idx or file_type != 'bank_statement':
+            summary.errors.append(
+                "Could not detect a valid bank statement header. "
+                "Expected columns: Transaction Time, Nature (C/D), Amount, Description, "
+                "Truck Number, Transaction ID, Vendor."
+            )
+            return summary
+
+        return _import_bank_sheet(
+            sheet, header_row_idx, header_cells,
+            toll_account=toll_account,
+            auto_link_trips=auto_link_trips,
+            user=user,
+        )
+    except Exception as e:
+        summary.errors.append(f"Failed to open file: {e}")
+        return summary
+    finally:
+        if wb is not None:
+            wb.close()
+
+
+def import_boss_summary(file_obj, toll_account=None, user=None, allow_recharges=True):
+    """
+    Import the Boss Account Summary for recharge credits and BlackBuck platform fees.
+    - CREDIT rows are imported as TollRecharge records with company_account=None (unallocated).
+    - DEBIT rows with Description != 'FasTag Recharge' are imported as TollEntry platform fees.
+    - DEBIT rows with Description == 'FasTag Recharge' are internal tag sweeps and are SKIPPED.
+    """
+    summary = ImportSummary(file_type='boss_summary')
+    wb = None
+    try:
+        wb = openpyxl.load_workbook(file_obj, data_only=True)
+        sheet = wb.active
+        header_row_idx, header_cells, file_type = find_header_row(sheet)
+
+        if not header_row_idx or file_type != 'boss_summary':
+            summary.errors.append(
+                "Could not detect a valid Boss Account Summary header. "
+                "Expected columns: Transaction Time, Nature (C/D), Amount, From/To, "
+                "Description, TransactionId."
+            )
+            return summary
+
+        return _import_boss_sheet(
+            sheet, header_row_idx, header_cells,
+            toll_account=toll_account,
+            user=user,
+            allow_recharges=allow_recharges,
+        )
+    except Exception as e:
+        summary.errors.append(f"Failed to open file: {e}")
+        return summary
+    finally:
+        if wb is not None:
+            wb.close()
+
+
+def import_fasttag_statement(file_obj, toll_account=None, auto_link_trips=True, user=None, allow_recharges=True):
+    """
+    Smart import that opens the workbook once, detects the file type, and delegates accordingly.
+    """
+    wb = None
+    try:
+        wb = openpyxl.load_workbook(file_obj, data_only=True)
+        sheet = wb.active
+        header_row_idx, header_cells, file_type = find_header_row(sheet)
+
+        if file_type == 'bank_statement':
+            return _import_bank_sheet(
+                sheet, header_row_idx, header_cells,
+                toll_account=toll_account,
+                auto_link_trips=auto_link_trips,
+                user=user,
+            )
+        elif file_type == 'boss_summary':
+            return _import_boss_sheet(
+                sheet, header_row_idx, header_cells,
+                toll_account=toll_account,
+                user=user,
+                allow_recharges=allow_recharges,
+            )
+        else:
+            summary = ImportSummary()
+            summary.errors.append(
+                "Could not detect the file type. Please upload a valid FASTag bank statement "
+                "(AXIS / IDFC / LIVQUIK) or a Boss Account Summary file."
+            )
+            return summary
     except Exception as e:
         summary = ImportSummary()
         summary.errors.append(f"Failed to open file: {e}")
         return summary
-
-    sheet = wb.active
-    _, _, file_type = find_header_row(sheet)
-    wb.close()
-
-    # Reset file position for re-reading
-    if hasattr(file_obj, 'seek'):
-        file_obj.seek(0)
-
-    if file_type == 'bank_statement':
-        return import_bank_statement(file_obj, toll_account, auto_link_trips, user)
-    elif file_type == 'boss_summary':
-        return import_boss_summary(file_obj, toll_account, user)
-    else:
-        summary = ImportSummary()
-        summary.errors.append(
-            "Could not detect the file type. Please upload a valid FASTag bank statement "
-            "(AXIS / IDFC / LIVQUIK) or a Boss Account Summary file."
-        )
-        return summary
+    finally:
+        if wb is not None:
+            wb.close()

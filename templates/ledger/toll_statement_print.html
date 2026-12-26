@@ -45,7 +45,7 @@
     <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3 mb-6 text-xs">
         <div>
             <span class="text-slate-500 uppercase tracking-wider block text-[10px]">Opening Balance</span>
-            <span class="font-bold text-slate-900 text-sm">₹{{ opening_balance|indian_comma }}</span>
+            <span class="font-bold text-slate-900 text-sm">{% if show_running_balance %}₹{{ opening_balance|indian_comma }}{% else %}-{% endif %}</span>
         </div>
         <div>
             <span class="text-slate-500 uppercase tracking-wider block text-[10px]">Total Top-ups (+)</span>
@@ -56,8 +56,8 @@
             <span class="font-bold text-rose-600 text-sm">₹{{ total_period_spent|indian_comma }}</span>
         </div>
         <div>
-            <span class="text-slate-500 uppercase tracking-wider block text-[10px]">Closing Balance</span>
-            <span class="font-black {% if closing_balance < 0 %}text-rose-600{% else %}text-slate-900{% endif %} text-sm">₹{{ closing_balance|indian_comma }}</span>
+            <span class="text-slate-500 uppercase tracking-wider block text-[10px]">{% if show_running_balance %}Closing Balance{% else %}Filtered Net{% endif %}</span>
+            <span class="font-black {% if closing_balance < 0 %}text-rose-600{% else %}text-slate-900{% endif %} text-sm">{% if closing_balance < 0 %}-₹{{ closing_balance|abs_val|indian_comma }}{% else %}₹{{ closing_balance|indian_comma }}{% endif %}</span>
         </div>
     </div>
 
@@ -77,6 +77,7 @@
         </thead>
         <tbody class="divide-y divide-slate-100">
             <!-- Opening Balance Row -->
+            {% if show_running_balance %}
             <tr class="bg-slate-50/50 font-semibold">
                 <td class="py-2 px-3 text-slate-500">
                     {% if start_date %}{{ start_date|date:"d/m/Y" }}{% elif is_combined %}{{ earliest_opening_date|date:"d/m/Y" }}{% else %}{{ account.opening_balance_date|date:"d/m/Y" }}{% endif %}
@@ -89,11 +90,12 @@
                 <td class="py-2 px-3 text-right font-medium">{% if opening_balance < 0 %}₹{{ opening_balance|abs_val|indian_comma }}{% else %}-{% endif %}</td>
                 <td class="py-2 px-3 text-right font-bold text-slate-900">₹{{ opening_balance|indian_comma }}</td>
             </tr>
+            {% endif %}
 
             {% for item in items %}
             <tr class="hover:bg-slate-50">
                 <td class="py-2 px-3 whitespace-nowrap text-slate-600">{{ item.date|date:"d/m/Y" }}{% if item.time %} <span class="text-slate-400 text-[11px] font-mono">{{ item.time|time:"h:i A" }}</span>{% endif %}</td>
-                <td class="py-2 px-3 font-semibold {% if item.type == 'Top-up' %}text-emerald-700{% else %}text-rose-700{% endif %}">
+                <td class="py-2 px-3 font-semibold {% if item.type == 'Top-up' %}text-emerald-700{% elif item.type == 'Fee' %}text-amber-700{% else %}text-rose-700{% endif %}">
                     {{ item.type }}
                 </td>
                 <td class="py-2 px-3 text-slate-700 whitespace-nowrap">{{ item.toll_account.name }}</td>
@@ -105,8 +107,8 @@
                 <td class="py-2 px-3 text-right font-medium text-rose-600">
                     {% if item.debit > 0 %}₹{{ item.debit|indian_comma }}{% else %}-{% endif %}
                 </td>
-                <td class="py-2 px-3 text-right font-bold {% if item.balance < 0 %}text-rose-600{% else %}text-slate-900{% endif %}">
-                    {% if item.balance < 0 %}-₹{{ item.balance|abs_val|indian_comma }}{% else %}₹{{ item.balance|indian_comma }}{% endif %}
+                <td class="py-2 px-3 text-right font-bold {% if item.balance is not None and item.balance < 0 %}text-rose-600{% else %}text-slate-900{% endif %}">
+                    {% if item.balance is None %}-{% elif item.balance < 0 %}-₹{{ item.balance|abs_val|indian_comma }}{% else %}₹{{ item.balance|indian_comma }}{% endif %}
                 </td>
             </tr>
             {% empty %}

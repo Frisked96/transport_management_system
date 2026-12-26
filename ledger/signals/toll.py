@@ -3,7 +3,7 @@ Toll ledger signals for TollAccount, TollRecharge, and TollEntry.
 """
 from decimal import Decimal
 from django.db.models import Sum
-from django.db.models.signals import post_save, post_delete, pre_save
+from django.db.models.signals import post_save, post_delete, pre_save, pre_delete
 from django.dispatch import receiver
 from ledger.models import TollAccount, TollRecharge, TollEntry, FinancialRecord
 
@@ -31,7 +31,10 @@ def track_toll_recharge_changes(sender, instance, **kwargs):
     """Track previous state of TollRecharge"""
     if instance.pk:
         try:
-            instance._old_instance = TollRecharge.objects.get(pk=instance.pk)
+            old_inst = TollRecharge.objects.get(pk=instance.pk)
+            instance._old_instance = old_inst
+            if old_inst.receipt_document and old_inst.receipt_document != instance.receipt_document:
+                instance._old_receipt_document = old_inst.receipt_document
         except TollRecharge.DoesNotExist:
             instance._old_instance = None
     else:
@@ -42,12 +45,22 @@ def track_toll_recharge_changes(sender, instance, **kwargs):
 def update_toll_recharge_on_save(sender, instance, **kwargs):
     """
     When a TollRecharge is saved:
-    1. Synchronize the corresponding FinancialRecord in the Company Account.
+    1. Synchronize the corresponding FinancialRecord & FinancialVoucher.
     2. Refresh the destination TollAccount balance.
     3. If the toll account changed, refresh the old toll account too.
+    4. Clean up replaced receipt document if no longer referenced.
     """
     # 1. Sync financial record
     instance.sync_financial_record()
+
+    # Clean up old receipt file if replaced and no longer referenced
+    old_doc = getattr(instance, '_old_receipt_document', None)
+    if old_doc:
+        try:
+            old_doc.delete(save=False)
+        except Exception:
+            pass
+        delattr(instance, '_old_receipt_document')
 
     # 2. Refresh current toll account
     if instance.toll_account_id:
@@ -67,15 +80,27 @@ def update_toll_recharge_on_save(sender, instance, **kwargs):
             pass
 
 
+@receiver(pre_delete, sender=TollRecharge)
+def soft_delete_linked_financial_record_on_recharge_delete(sender, instance, **kwargs):
+    """
+    Before deleting a TollRecharge, soft-delete any active linked FinancialRecords
+    and detach associated_toll_recharge so Django's CASCADE does not hard-delete
+    audit records or leave orphaned active FinancialVouchers.
+    """
+    user = getattr(instance, '_current_user', None)
+    reason = f"Toll Recharge #{instance.pk} deleted"
+    for record in FinancialRecord.objects.filter(associated_toll_recharge_id=instance.pk).select_related('voucher', 'account'):
+        record.soft_delete(user=user, reason=reason)
+    FinancialRecord.all_objects.filter(associated_toll_recharge_id=instance.pk).update(associated_toll_recharge=None)
+
+
 @receiver(post_delete, sender=TollRecharge)
 def cleanup_toll_recharge_on_delete(sender, instance, **kwargs):
     """
     When a TollRecharge is deleted:
-    1. Delete the linked FinancialRecord (which restores CompanyAccount balance via signals).
-    2. Refresh the TollAccount balance.
+    1. Refresh the TollAccount balance.
+    2. Delete receipt file only if no FinancialRecord/Voucher retains it for audit.
     """
-    FinancialRecord.objects.filter(associated_toll_recharge_id=instance.pk).delete()
-
     if instance.toll_account_id:
         try:
             acc = instance.toll_account
@@ -84,13 +109,29 @@ def cleanup_toll_recharge_on_delete(sender, instance, **kwargs):
         except TollAccount.DoesNotExist:
             pass
 
+    if instance.receipt_document:
+        file_name = instance.receipt_document.name
+        from ledger.models import FinancialVoucher
+        in_use = (
+            FinancialRecord.all_objects.filter(document_ref=file_name).exists() or
+            FinancialVoucher.objects.filter(document_ref=file_name).exists()
+        )
+        if not in_use:
+            try:
+                instance.receipt_document.delete(save=False)
+            except Exception:
+                pass
+
 
 @receiver(pre_save, sender=TollEntry)
 def track_toll_entry_changes(sender, instance, **kwargs):
-    """Track previous state of TollEntry"""
+    """Track previous state of TollEntry and clean up replaced receipt documents"""
     if instance.pk:
         try:
-            instance._old_instance = TollEntry.objects.get(pk=instance.pk)
+            old_inst = TollEntry.objects.get(pk=instance.pk)
+            instance._old_instance = old_inst
+            if old_inst.receipt_document and old_inst.receipt_document != instance.receipt_document:
+                old_inst.receipt_document.delete(save=False)
         except TollEntry.DoesNotExist:
             instance._old_instance = None
     else:
@@ -122,8 +163,14 @@ def update_toll_entry_on_save(sender, instance, **kwargs):
 @receiver(post_delete, sender=TollEntry)
 def update_toll_entry_on_delete(sender, instance, **kwargs):
     """
-    When a TollEntry is deleted, refresh the TollAccount balance.
+    When a TollEntry is deleted, refresh the TollAccount balance and clean up receipt file.
     """
+    if instance.receipt_document:
+        try:
+            instance.receipt_document.delete(save=False)
+        except Exception:
+            pass
+
     if instance.toll_account_id:
         try:
             acc = instance.toll_account

@@ -369,3 +369,253 @@ class TollLedgerSystemTests(TestCase):
         self.assertContains(resp_stmt, 'All Toll & FASTag Accounts (Combined View)')
         self.assertContains(resp_stmt, 'Primary FASTag Wallet')
         self.assertContains(resp_stmt, 'Secondary IDFC Wallet')
+
+    def test_toll_account_delete_view_blocks_non_empty_account(self):
+        """POST to TollAccountDeleteView must block deleting an account that has entries or recharges."""
+        TollEntry.objects.create(
+            toll_account=self.toll_account,
+            vehicle=self.vehicle_1,
+            date=timezone.now().date(),
+            amount=Decimal('200.00'),
+            created_by=self.user,
+        )
+        del_url = reverse('toll-account-delete', kwargs={'pk': self.toll_account.pk})
+        resp = self.client.post(del_url)
+        self.assertRedirects(resp, reverse('toll-ledger'))
+        self.assertTrue(TollAccount.objects.filter(pk=self.toll_account.pk).exists())
+        self.assertEqual(TollEntry.objects.filter(toll_account=self.toll_account).count(), 1)
+
+        # Empty account CAN be deleted
+        empty_acc = TollAccount.objects.create(name='Empty Wallet', opening_balance=Decimal('0.00'), is_default=False)
+        resp_empty = self.client.post(reverse('toll-account-delete', kwargs={'pk': empty_acc.pk}))
+        self.assertRedirects(resp_empty, reverse('toll-ledger'))
+        self.assertFalse(TollAccount.objects.filter(pk=empty_acc.pk).exists())
+
+    def test_toll_account_form_initial_funding_no_double_count(self):
+        """Creating a TollAccount funded from a CompanyAccount must not double-count opening balance."""
+        from ledger.models import FinancialVoucher
+        resp = self.client.post(reverse('toll-account-create'), {
+            'name': 'Funded Wallet',
+            'provider': 'IDFC',
+            'opening_balance': '10000.00',
+            'opening_balance_date': timezone.now().date().isoformat(),
+            'is_default': False,
+            'deduct_from_company_account': self.company_account.pk,
+        })
+        self.assertRedirects(resp, reverse('toll-ledger'))
+
+        wallet = TollAccount.objects.get(name='Funded Wallet')
+        self.company_account.refresh_from_db()
+        self.assertEqual(wallet.opening_balance, Decimal('0.00'))
+        self.assertEqual(wallet.current_balance_cached, Decimal('10000.00'))
+        self.assertEqual(self.company_account.current_balance_cached, Decimal('90000.00'))
+        self.assertEqual(wallet.recharges.count(), 1)
+        recharge = wallet.recharges.first()
+        fin_rec = FinancialRecord.objects.get(associated_toll_recharge=recharge)
+        self.assertIsNotNone(fin_rec.voucher)
+        self.assertEqual(fin_rec.voucher.voucher_type, FinancialVoucher.VOUCHER_TYPE_TOLL_RECHARGE)
+
+    def test_toll_entry_form_older_trip_and_nullable_vehicle(self):
+        """TollEntryForm accepts trips older than the latest 50, and views handle vehicle=None."""
+        from trips.models import Trip
+        from ledger.models import Party
+        from datetime import timedelta
+
+        party = Party.objects.create(name='Old Trip Party', party_type=Party.TYPE_DEBTOR)
+        base_date = timezone.now().date() - timedelta(days=200)
+        old_trip = Trip.objects.create(
+            vehicle=self.vehicle_1,
+            party=party,
+            date=base_date,
+            revenue_type=Trip.REVENUE_FIXED,
+            rate_per_ton=Decimal('10000.00'),
+        )
+        # Create 55 newer trips so old_trip falls outside latest 50
+        Trip.objects.bulk_create([
+            Trip(
+                vehicle=self.vehicle_1,
+                party=party,
+                date=base_date + timedelta(days=i + 1),
+                revenue_type=Trip.REVENUE_FIXED,
+                rate_per_ton=Decimal('1000.00'),
+                trip_number=f'BULK-OLD-{i}',
+            )
+            for i in range(55)
+        ])
+
+        # Create entry linked to old_trip via POST
+        create_resp = self.client.post(reverse('toll-entry-create'), {
+            'toll_account': self.toll_account.pk,
+            'vehicle': self.vehicle_1.pk,
+            'date': base_date.isoformat(),
+            'amount': '425.00',
+            'toll_plaza': 'Old Trip Plaza',
+            'associated_trip': old_trip.pk,
+        })
+        self.assertRedirects(create_resp, reverse('toll-ledger'))
+        entry = TollEntry.objects.get(toll_plaza='Old Trip Plaza')
+        self.assertEqual(entry.associated_trip, old_trip)
+
+        # Edit existing entry still validates old_trip
+        update_resp = self.client.post(reverse('toll-entry-update', kwargs={'pk': entry.pk}), {
+            'toll_account': self.toll_account.pk,
+            'vehicle': self.vehicle_1.pk,
+            'date': base_date.isoformat(),
+            'amount': '450.00',
+            'toll_plaza': 'Old Trip Plaza',
+            'associated_trip': old_trip.pk,
+        })
+        self.assertRedirects(update_resp, reverse('toll-ledger'))
+        entry.refresh_from_db()
+        self.assertEqual(entry.amount, Decimal('450.00'))
+
+        # Create & delete entry with vehicle=None (no AttributeError crash)
+        no_veh_resp = self.client.post(reverse('toll-entry-create'), {
+            'toll_account': self.toll_account.pk,
+            'vehicle': '',
+            'date': timezone.now().date().isoformat(),
+            'amount': '120.00',
+            'toll_plaza': 'General Tag Fee',
+        })
+        self.assertRedirects(no_veh_resp, reverse('toll-ledger'))
+        fee_entry = TollEntry.objects.get(toll_plaza='General Tag Fee')
+        self.assertIsNone(fee_entry.vehicle)
+
+        del_resp = self.client.post(reverse('toll-entry-delete', kwargs={'pk': fee_entry.pk}))
+        self.assertRedirects(del_resp, reverse('toll-ledger'))
+        self.assertFalse(TollEntry.objects.filter(pk=fee_entry.pk).exists())
+
+    def test_toll_recharge_voucher_sync_delete_and_finance_guard(self):
+        """
+        Updating/deleting TollRecharge keeps FinancialVoucher synced, prevents orphaned restore,
+        and Finance Ledger blocks direct edit/delete of toll-linked FinancialRecords.
+        """
+        from ledger.models import FinancialVoucher
+        recharge = TollRecharge.objects.create(
+            toll_account=self.toll_account,
+            company_account=self.company_account,
+            date=timezone.now().date(),
+            amount=Decimal('20000.00'),
+            created_by=self.user,
+        )
+        fin_rec = FinancialRecord.objects.get(associated_toll_recharge=recharge)
+        voucher = fin_rec.voucher
+        self.assertIsNotNone(voucher)
+
+        # Direct edit/delete from Finance Ledger redirects safely to Toll module
+        edit_guard = self.client.get(reverse('financialrecord-update', kwargs={'pk': fin_rec.pk}))
+        self.assertRedirects(edit_guard, reverse('toll-recharge-update', kwargs={'pk': recharge.pk}))
+        del_guard = self.client.get(reverse('financialrecord-delete', kwargs={'pk': fin_rec.pk}))
+        self.assertRedirects(del_guard, reverse('toll-ledger'))
+
+        # Update via TollRechargeUpdateView updates voucher totals & audit_log
+        upd_resp = self.client.post(reverse('toll-recharge-update', kwargs={'pk': recharge.pk}), {
+            'toll_account': self.toll_account.pk,
+            'company_account': self.company_account.pk,
+            'date': timezone.now().date().isoformat(),
+            'amount': '25000.00',
+            'payment_mode': TollRecharge.MODE_UPI,
+            'reference_number': 'UPD-UTR-1',
+        })
+        self.assertRedirects(upd_resp, reverse('toll-ledger'))
+        voucher.refresh_from_db()
+        self.assertEqual(voucher.total_payment_amount, Decimal('25000.00'))
+        self.assertEqual(voucher.total_settled_amount, Decimal('25000.00'))
+        self.assertTrue(any(e.get('action') == 'altered' for e in voucher.audit_log))
+
+        # Delete via TollRechargeDeleteView soft-deletes record & marks voucher deleted
+        del_resp = self.client.post(reverse('toll-recharge-delete', kwargs={'pk': recharge.pk}))
+        self.assertRedirects(del_resp, reverse('toll-ledger'))
+        voucher.refresh_from_db()
+        self.assertEqual(voucher.verification_status, FinancialVoucher.STATUS_DELETED)
+        self.assertEqual(voucher.total_payment_amount, Decimal('0.00'))
+        self.company_account.refresh_from_db()
+        self.assertEqual(self.company_account.current_balance_cached, Decimal('100000.00'))
+
+        # Attempting to restore orphaned toll voucher in Review is blocked
+        restore_resp = self.client.post(reverse('restore-financial-entry', kwargs={'pk': voucher.pk}))
+        self.assertRedirects(restore_resp, reverse('financial-entry-review'))
+        voucher.refresh_from_db()
+        self.assertEqual(voucher.verification_status, FinancialVoucher.STATUS_DELETED)
+
+    def test_toll_ledger_filtered_running_balance_and_bulk_error_preservation(self):
+        """
+        Filtered search/type disables misleading running balance;
+        bulk entry errors preserve submitted rows; global_resync refreshes toll balances.
+        """
+        TollEntry.objects.create(
+            toll_account=self.toll_account,
+            vehicle=self.vehicle_1,
+            date=timezone.now().date(),
+            amount=Decimal('300.00'),
+            toll_plaza='Filtered Plaza',
+            created_by=self.user,
+        )
+        resp_search = self.client.get(reverse('toll-ledger'), {'search': 'Filtered Plaza'})
+        self.assertEqual(resp_search.status_code, 200)
+        self.assertFalse(resp_search.context['show_running_balance'])
+        self.assertContains(resp_search, 'Filtered Net:')
+
+        # Bulk entry error preserves posted rows
+        bulk_resp = self.client.post(reverse('toll-entry-bulk-create'), {
+            'toll_account': self.toll_account.pk,
+            'date[]': [timezone.now().date().isoformat(), 'invalid-date'],
+            'time[]': ['', ''],
+            'vehicle[]': [str(self.vehicle_1.pk), str(self.vehicle_2.pk)],
+            'amount[]': ['150.00', '250.00'],
+            'toll_plaza[]': ['Valid Row Plaza', 'Bad Date Plaza'],
+            'reference[]': ['R1', 'R2'],
+            'description[]': ['', ''],
+        })
+        self.assertEqual(bulk_resp.status_code, 200)
+        self.assertEqual(len(bulk_resp.context['submitted_rows']), 2)
+        self.assertEqual(bulk_resp.context['submitted_rows'][0]['toll_plaza'], 'Valid Row Plaza')
+
+        # Global resync refreshes corrupted toll wallet balance
+        TollAccount.objects.filter(pk=self.toll_account.pk).update(current_balance_cached=Decimal('999999.00'))
+        self.client.get(reverse('global-resync'))
+        self.toll_account.refresh_from_db()
+        self.assertEqual(self.toll_account.current_balance_cached, Decimal('14700.00'))
+
+    def test_toll_receipt_proxy_and_driver_blocking(self):
+        """Receipt proxy serves files only to authorized non-driver users; ledger avoids .url in loop."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from drivers.models import Driver
+        from datetime import date
+
+        receipt = SimpleUploadedFile('toll_slip.txt', b'receipt-bytes', content_type='text/plain')
+        entry = TollEntry.objects.create(
+            toll_account=self.toll_account,
+            vehicle=self.vehicle_1,
+            date=timezone.now().date(),
+            amount=Decimal('210.00'),
+            toll_plaza='Proxy Plaza',
+            receipt_document=receipt,
+            created_by=self.user,
+        )
+
+        # Ledger uses proxy URL
+        ledger_resp = self.client.get(reverse('toll-ledger'))
+        proxy_url = reverse('toll-entry-receipt', kwargs={'pk': entry.pk})
+        self.assertContains(ledger_resp, proxy_url)
+
+        # Proxy serves download cleanly
+        dl_resp = self.client.get(f"{proxy_url}?download=1")
+        self.assertEqual(dl_resp.status_code, 200)
+
+        # Driver user blocked from all toll views even if granted permission
+        driver_user = User.objects.create_user(username='drv_toll', password='password123')
+        Driver.objects.create(
+            user=driver_user,
+            employee_id='DRV-T1',
+            license_number='DL-T1',
+            phone_number='9999999999',
+            address='Test',
+            joined_date=date(2026, 1, 1),
+        )
+        perm = Permission.objects.get(codename='view_tollaccount')
+        driver_user.user_permissions.add(perm)
+        self.client.force_login(driver_user)
+        self.assertRedirects(self.client.get(reverse('toll-ledger')), reverse('trip-list'))
+        self.assertRedirects(self.client.get(proxy_url), reverse('trip-list'))
+        entry.delete()

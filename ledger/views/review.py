@@ -309,6 +309,19 @@ def restore_financial_entry(request, pk):
         return redirect('financial-entry-review')
 
     voucher = get_object_or_404(FinancialVoucher, pk=pk)
+    if voucher.voucher_type == FinancialVoucher.VOUCHER_TYPE_TOLL_RECHARGE:
+        has_live_recharge = FinancialRecord.all_objects.filter(
+            voucher=voucher,
+            associated_toll_recharge__isnull=False,
+        ).exists()
+        if not has_live_recharge:
+            err_msg = 'Cannot restore this voucher because its underlying Toll Recharge was deleted.'
+            if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+                return JsonResponse({'error': err_msg}, status=400)
+            messages.error(request, err_msg)
+            referer = request.META.get('HTTP_REFERER')
+            return redirect(referer or 'financial-entry-review')
+
     reason = request.POST.get('restore_reason', '').strip()
     voucher.restore(user=request.user, reason=reason)
 

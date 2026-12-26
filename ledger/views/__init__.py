@@ -86,6 +86,8 @@ from ledger.views.toll import (
     TollStatementImportView,
     TollReconciliationView,
     toll_recharge_unlink_firm,
+    toll_entry_receipt_view,
+    toll_recharge_receipt_view,
 )
 
 __all__ = [
@@ -154,4 +156,6 @@ __all__ = [
     'TollStatementImportView',
     'TollReconciliationView',
     'toll_recharge_unlink_firm',
+    'toll_entry_receipt_view',
+    'toll_recharge_receipt_view',
 ]

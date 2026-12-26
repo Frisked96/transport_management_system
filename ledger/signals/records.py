@@ -19,10 +19,13 @@ from .context import (
 @receiver(post_delete, sender=FinancialRecord)
 def delete_financial_document_on_delete(sender, instance, **kwargs):
     """
-    Deletes the supporting document from storage when a FinancialRecord is deleted.
+    Deletes the supporting document from storage when a FinancialRecord is deleted,
+    unless shared with a TollRecharge or FinancialVoucher.
     """
-    if instance.document_ref:
-        instance.document_ref.delete(save=False)
+    if instance.document_ref and not instance.associated_toll_recharge_id:
+        from ledger.models import FinancialVoucher
+        if not FinancialVoucher.objects.filter(document_ref=instance.document_ref.name).exists():
+            instance.document_ref.delete(save=False)
 
 
 @receiver(pre_save, sender=Party)
@@ -82,8 +85,14 @@ def track_financial_record_changes(sender, instance, **kwargs):
         try:
             old_instance = FinancialRecord.objects.get(pk=instance.pk)
             instance._old_instance = old_instance
-            if old_instance.document_ref and old_instance.document_ref != instance.document_ref:
-                old_instance.document_ref.delete(save=False)
+            if (
+                old_instance.document_ref
+                and old_instance.document_ref != instance.document_ref
+                and not old_instance.associated_toll_recharge_id
+            ):
+                from ledger.models import FinancialVoucher
+                if not FinancialVoucher.objects.filter(document_ref=old_instance.document_ref.name).exists():
+                    old_instance.document_ref.delete(save=False)
         except FinancialRecord.DoesNotExist:
             instance._old_instance = None
     else:
