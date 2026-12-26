@@ -550,6 +550,9 @@ class BillModelTests(TestCase):
             use_roundoff=True
         )
         self.assertEqual(bill_with_roundoff.rounded_total, Decimal('119.00'))
+        # Cached properties must return accurate unrounded total and roundoff without _bypass_cache
+        self.assertEqual(bill_with_roundoff.total_amount, Decimal('118.59'))
+        self.assertEqual(bill_with_roundoff.roundoff, Decimal('0.41'))
         # With bypass cache active, verify accurate mathematical roundoff difference
         bill_with_roundoff._bypass_cache = True
         self.assertEqual(bill_with_roundoff.total_amount, Decimal('118.59'))
@@ -617,6 +620,73 @@ class BillModelTests(TestCase):
         self.assertEqual(bill.subtotal, Decimal('405867.00'))
         self.assertEqual(bill.roundoff, Decimal('0.00'))
         self.assertEqual(bill.rounded_total, Decimal('478923.06'))
+
+    def test_bill_recalculation_bypasses_stale_trip_revenue_cache(self):
+        """Updating a bill recalculates from exact weight*rate even if trips have stale integer-rounded revenue_cached."""
+        t1 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.party,
+            revenue_type=Trip.REVENUE_PER_TON,
+            weight=Decimal('41.89'),
+            rate_per_ton=Decimal('2450.00'),
+        )
+        t2 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.party,
+            revenue_type=Trip.REVENUE_PER_TON,
+            weight=Decimal('41.25'),
+            rate_per_ton=Decimal('2450.00'),
+        )
+        t3 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.party,
+            revenue_type=Trip.REVENUE_PER_TON,
+            weight=Decimal('41.25'),
+            rate_per_ton=Decimal('2450.00'),
+        )
+        t4 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.party,
+            revenue_type=Trip.REVENUE_PER_TON,
+            weight=Decimal('41.27'),
+            rate_per_ton=Decimal('2450.00'),
+        )
+
+        bill = Bill.objects.create(
+            issuer=self.issuer,
+            party=self.party,
+            date=timezone.now().date(),
+            bill_type=Bill.TYPE_TRIP,
+            gst_rate=18,
+            use_roundoff=True,
+        )
+        for t in (t1, t2, t3, t4):
+            BillTrip.objects.create(bill=bill, trip=t)
+
+        # Simulate stale pre-fix integer-rounded caches in DB
+        Trip.objects.filter(pk=t1.pk).update(revenue_cached=Decimal('102631.00'))
+        Trip.objects.filter(pk=t2.pk).update(revenue_cached=Decimal('101063.00'))
+        Trip.objects.filter(pk=t3.pk).update(revenue_cached=Decimal('101063.00'))
+        Trip.objects.filter(pk=t4.pk).update(revenue_cached=Decimal('101112.00'))
+        Bill.objects.filter(pk=bill.pk).update(subtotal_cached=Decimal('405869.00'))
+
+        bill.refresh_from_db()
+        bill.update_financial_caches()
+        bill.sync_to_ledger()
+        bill.refresh_from_db()
+
+        self.assertEqual(bill.subtotal, Decimal('405867.00'))
+        self.assertEqual(bill.gst_amount, Decimal('73056.06'))
+        self.assertEqual(bill.rounded_total, Decimal('478923.00'))
+        self.assertEqual(bill.roundoff, Decimal('-0.06'))
+
+        t1.refresh_from_db()
+        t2.refresh_from_db()
+        self.assertEqual(t1.revenue_cached, Decimal('102630.50'))
+        self.assertEqual(t2.revenue_cached, Decimal('101062.50'))
+
+        inv_rec = FinancialRecord.objects.get(associated_bill=bill, record_type=FinancialRecord.RECORD_TYPE_INVOICE)
+        self.assertEqual(inv_rec.amount, Decimal('478923.00'))
 
     def test_bill_share_token_signing(self):
         """Verify share_token generates cryptographically verifiable signed token."""

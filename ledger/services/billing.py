@@ -1,7 +1,7 @@
 """
 Billing generation, numbering, and financial ledger synchronization service.
 """
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from collections import defaultdict
 from django.db import transaction, models
 from django.db.models import F, Sum, Q
@@ -647,10 +647,12 @@ class BillingService:
         bill._bypass_cache = True
         try:
             subtotal = bill._calculate_subtotal()
-            gst = subtotal * (Decimal(bill.gst_rate) / Decimal(100))
+            gst = (subtotal * (Decimal(bill.gst_rate) / Decimal(100))).quantize(
+                Decimal('0.01'), rounding=ROUND_HALF_UP
+            )
             total_raw = subtotal + gst
             total = (
-                total_raw.quantize(Decimal('1'), rounding='ROUND_HALF_UP')
+                total_raw.quantize(Decimal('1'), rounding=ROUND_HALF_UP)
                 if bill.use_roundoff
                 else total_raw
             )
@@ -697,6 +699,41 @@ class BillingService:
                     if not bill.is_creditor_bill
                     else None
                 )
+                # Refresh revenue/GST caches on linked trips so trip-level caches stay
+                # consistent with the bill (e.g. if gst_rate changed or trip revenue precision updated).
+                rev_changed_trips = []
+                for t in trips_list:
+                    t._bypass_cache = True
+                    try:
+                        rev = Decimal(str(t._calculate_revenue() or 0)).quantize(
+                            Decimal('0.01'), rounding=ROUND_HALF_UP
+                        )
+                        if trip_bill_map is not None:
+                            t_gst = (rev * (Decimal(bill.gst_rate) / Decimal(100))).quantize(
+                                Decimal('0.01'), rounding=ROUND_HALF_UP
+                            )
+                        else:
+                            t_gst = Decimal(str(t._calculate_gst_amount() or 0)).quantize(
+                                Decimal('0.01'), rounding=ROUND_HALF_UP
+                            )
+                        total_rev = (rev + t_gst).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                    finally:
+                        del t._bypass_cache
+                    if (
+                        t.revenue_cached != rev
+                        or t.gst_amount_cached != t_gst
+                        or t.total_revenue_cached != total_rev
+                    ):
+                        t.revenue_cached = rev
+                        t.gst_amount_cached = t_gst
+                        t.total_revenue_cached = total_rev
+                        rev_changed_trips.append(t)
+                if rev_changed_trips:
+                    from trips.models import Trip
+                    Trip.objects.bulk_update(
+                        rev_changed_trips,
+                        ['revenue_cached', 'gst_amount_cached', 'total_revenue_cached'],
+                    )
                 TripFinancialService.bulk_update_trip_financial_caches(
                     trips_list, trip_bill_map=trip_bill_map, bill_pool_cache={}
                 )

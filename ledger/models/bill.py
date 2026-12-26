@@ -2,7 +2,7 @@
 Bill and BillTrip models and thread-local helpers for Ledger application
 """
 import threading
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from django.db import models, transaction
 from django.core.exceptions import ObjectDoesNotExist
 from django.contrib.auth.models import User
@@ -217,10 +217,12 @@ class Bill(models.Model):
         self._bypass_cache = True
         try:
             subtotal = self._calculate_subtotal()
-            gst = subtotal * (Decimal(self.gst_rate) / Decimal(100))
+            gst = (subtotal * (Decimal(self.gst_rate) / Decimal(100))).quantize(
+                Decimal('0.01'), rounding=ROUND_HALF_UP
+            )
             total_raw = subtotal + gst
             total = (
-                total_raw.quantize(Decimal('1'), rounding='ROUND_HALF_UP')
+                total_raw.quantize(Decimal('1'), rounding=ROUND_HALF_UP)
                 if self.use_roundoff
                 else total_raw
             )
@@ -432,7 +434,12 @@ class Bill(models.Model):
             if is_creditor:
                 trip_subtotal += (Decimal(str(bt.trip.vendor_hire_amount or 0)) - Decimal(str(bt.discount or 0)))
             else:
-                trip_subtotal += (Decimal(str(bt.trip.revenue or 0)) - Decimal(str(bt.discount or 0)))
+                trip_rev = (
+                    bt.trip._calculate_revenue()
+                    if getattr(self, '_bypass_cache', False)
+                    else bt.trip.revenue
+                )
+                trip_subtotal += (Decimal(str(trip_rev or 0)) - Decimal(str(bt.discount or 0)))
         return max(Decimal('0'), trip_subtotal - (Decimal(str(self.discount or 0))))
 
     @property
@@ -448,23 +455,21 @@ class Bill(models.Model):
     def gst_amount(self):
         """Returns GST amount, prioritizing cached value"""
         if getattr(self, '_bypass_cache', False):
-            return self.subtotal * (Decimal(self.gst_rate) / Decimal(100))
+            return (self.subtotal * (Decimal(self.gst_rate) / Decimal(100))).quantize(
+                Decimal('0.01'), rounding=ROUND_HALF_UP
+            )
         if self.gst_amount_cached:
             return self.gst_amount_cached
         if hasattr(self, 'annotated_gst_amount'):
             return self.annotated_gst_amount
-        return self.subtotal * (Decimal(self.gst_rate) / Decimal(100))
+        return (self.subtotal * (Decimal(self.gst_rate) / Decimal(100))).quantize(
+            Decimal('0.01'), rounding=ROUND_HALF_UP
+        )
 
     @property
     def total_amount(self):
-        """Returns total amount, prioritizing cached value"""
-        if getattr(self, '_bypass_cache', False):
-            return self.subtotal + self.gst_amount
-        if self.total_amount_cached is not None:
-            return self.total_amount_cached
-        if hasattr(self, 'annotated_total_amount'):
-            return self.annotated_total_amount
-        return self.subtotal + self.gst_amount
+        """Returns unrounded total amount (subtotal + gst_amount)."""
+        return (self.subtotal or Decimal('0')) + (self.gst_amount or Decimal('0'))
 
     @property
     def rounded_total(self):
@@ -472,13 +477,15 @@ class Bill(models.Model):
         if getattr(self, '_bypass_cache', False):
             if not self.use_roundoff:
                 return self.total_amount
-            return self.total_amount.quantize(Decimal('1'), rounding='ROUND_HALF_UP')
+            return self.total_amount.quantize(Decimal('1'), rounding=ROUND_HALF_UP)
         if self.total_amount_cached is not None:
             return self.total_amount_cached # rounded_total is stored in total_amount_cached
-            
+        if hasattr(self, 'annotated_total_amount'):
+            return self.annotated_total_amount
+
         if not self.use_roundoff:
             return self.total_amount
-        return self.total_amount.quantize(Decimal('1'), rounding='ROUND_HALF_UP')
+        return self.total_amount.quantize(Decimal('1'), rounding=ROUND_HALF_UP)
 
     @property
     def amount_received(self):
