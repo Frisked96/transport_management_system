@@ -303,7 +303,7 @@ $(document).ready(function() {
             $weightContainer.addClass('opacity-40 grayscale pointer-events-none');
             $vendorRateContainer.addClass('opacity-40 grayscale pointer-events-none');
         } else {
-            baseRevenue = roundHalfUp(weight * rate);
+            baseRevenue = Number((weight * rate).toFixed(2));
             $rateLabel.text('Rate per Ton');
             $weightContainer.removeClass('opacity-40 grayscale pointer-events-none');
             $vendorRateContainer.removeClass('opacity-40 grayscale pointer-events-none');

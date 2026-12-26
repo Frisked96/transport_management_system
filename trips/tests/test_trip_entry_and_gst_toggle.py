@@ -326,7 +326,7 @@ class TripEntryAndGstToggleTests(TestCase):
         self.assertEqual(form.cleaned_data['vendor_hire_amount'], Decimal('102582'))
 
         trip = form.save()
-        # Model per-ton revenue calculation also rounds .50 half-up to match form preview
-        self.assertEqual(trip.revenue, Decimal('102582'))
-        self.assertEqual(trip.gst_amount, Decimal('18464.76'))
-        self.assertEqual(trip.total_revenue, Decimal('121046.76'))
+        # Model per-ton revenue keeps exact paise (2 decimals) so consolidated bills sum accurately
+        self.assertEqual(trip.revenue, Decimal('102581.50'))
+        self.assertEqual(trip.gst_amount, Decimal('18464.67'))
+        self.assertEqual(trip.total_revenue, Decimal('121046.17'))

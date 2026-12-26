@@ -568,6 +568,56 @@ class BillModelTests(TestCase):
         self.assertEqual(bill_no_roundoff.rounded_total, Decimal('118.59'))
         self.assertEqual(bill_no_roundoff.roundoff, Decimal('0.00'))
 
+    def test_trip_bill_preserves_paise_precision_without_roundoff(self):
+        """Per-ton trips with .50 paise must not be rounded per trip, matching total weight * rate."""
+        t1 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.party,
+            revenue_type=Trip.REVENUE_PER_TON,
+            weight=Decimal('41.89'),
+            rate_per_ton=Decimal('2450.00'),
+        )
+        t2 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.party,
+            revenue_type=Trip.REVENUE_PER_TON,
+            weight=Decimal('41.25'),
+            rate_per_ton=Decimal('2450.00'),
+        )
+        t3 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.party,
+            revenue_type=Trip.REVENUE_PER_TON,
+            weight=Decimal('41.25'),
+            rate_per_ton=Decimal('2450.00'),
+        )
+        t4 = Trip.objects.create(
+            vehicle=self.vehicle,
+            party=self.party,
+            revenue_type=Trip.REVENUE_PER_TON,
+            weight=Decimal('41.27'),
+            rate_per_ton=Decimal('2450.00'),
+        )
+        self.assertEqual(t1.revenue, Decimal('102630.50'))
+        self.assertEqual(t2.revenue, Decimal('101062.50'))
+
+        bill = Bill.objects.create(
+            issuer=self.issuer,
+            party=self.party,
+            date=timezone.now().date(),
+            bill_type=Bill.TYPE_TRIP,
+            gst_rate=18,
+            use_roundoff=False,
+        )
+        for t in (t1, t2, t3, t4):
+            BillTrip.objects.create(bill=bill, trip=t)
+        bill.save()
+
+        # Total weight = 165.66 MT * 2450 = 405867.00 (not 405869.00)
+        self.assertEqual(bill.subtotal, Decimal('405867.00'))
+        self.assertEqual(bill.roundoff, Decimal('0.00'))
+        self.assertEqual(bill.rounded_total, Decimal('478923.06'))
+
     def test_bill_share_token_signing(self):
         """Verify share_token generates cryptographically verifiable signed token."""
         bill = Bill.objects.create(

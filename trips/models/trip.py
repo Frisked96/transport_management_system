@@ -652,7 +652,7 @@ class Trip(models.Model):
             return self.rate_per_ton or 0
         if self.weight and self.rate_per_ton:
             return (Decimal(str(self.weight)) * Decimal(str(self.rate_per_ton))).quantize(
-                Decimal('1'), rounding=ROUND_HALF_UP
+                Decimal('0.01'), rounding=ROUND_HALF_UP
             )
         return 0
 
